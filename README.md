@@ -34,7 +34,7 @@ red_sync.serve<Echo>(red_sync.Config { port: 9443, cert: move cert, key: move ke
 Add it to your `package.blood`, and run `blood pkg lock` to see the grants that your `workspace.blood` needs. `allow_ffi` is for one call to the system, which tells the address of each connection:
 
 ```blood
-Dep { name: "red_sync", source: .Git { url: "https://github.com/DenilsonLab/red-sync", rev: "db17846805b58287a815c6ff7e1d9c3f36a5f050", path: "red_sync" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true }
+Dep { name: "red_sync", source: .Git { url: "https://github.com/DenilsonLab/red-sync", rev: "a2aae1603fe248c0355374caaeb340ecf1f175b6", path: "red_sync" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true }
 ```
 
 ## Your page
