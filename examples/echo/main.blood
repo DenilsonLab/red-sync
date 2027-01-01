@@ -13,6 +13,8 @@ impl red_sync.Game for Echo {
     fn leave(mut g: Self, slot: u64) { g.here[slot] = false }
     fn input(mut g: Self, slot: u64, data: [u8]) { if data.len > 0 { g.last[slot] = data[0] } }
     fn tick(mut _g: Self) {}
+    /// 255 is how a player asks to be sent away.
+    fn dismisses(g: Self, slot: u64) -> bool { g.last[slot] == 255 }
     fn write(g: Self, _slot: u64, mut out: std.bytes.Bytes) {
         for i in 0..8u64 {
             if g.here[i] {
@@ -24,9 +26,10 @@ impl red_sync.Game for Echo {
 }
 
 fn main() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError, tls.Error, tls.ServerConfigError, std.Malformed, std.Overflow } {
-    provide { tls.awslc.Sys, tls.awslc.Live } {
+    provide { tls.awslc.Sys, tls.awslc.Live, std.os.Libc } {
         let args = std.os.args()
         let config = red_sync.Config { port: std.num.parse_u16(args[0])? }
+        if args.len() == 2 { config.proxy = args[1].clone() }
         if args.len() == 3 {
             config.cert = std.sys.Fs.read(args[1])?
             config.key = std.sys.Fs.read(args[2])?

@@ -8,10 +8,11 @@ mkdir -p out
 blood build echo.main --release -o out/echo
 out/echo 9101 & A=$!
 out/echo 9102 out/cert.pem out/key.pem & B=$!
-trap 'kill $A $B 2>/dev/null' EXIT
+out/echo 9103 127.0.0.1 & C=$!
+trap 'kill $A $B $C 2>/dev/null' EXIT
 sleep 0.5
-node tests/net.mjs 9101 ws & P=$!
+node tests/net.mjs 9101 ws 9103 & P=$!
 NODE_EXTRA_CA_CERTS="$PWD/out/cert.pem" node tests/net.mjs 9102 wss; S=$?
-wait $P
-kill -0 $A && kill -0 $B && echo "both servers are still up"
+wait $P || S=$?
+kill -0 $A && kill -0 $B && kill -0 $C && echo "the servers are still up"
 exit $S

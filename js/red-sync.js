@@ -1,20 +1,23 @@
 // The browser side of red-sync. It keeps the connection, and comes back after a cut.
 //
 //   const room = connect("wss://localhost:9443", { onWelcome, onState, onStatus, onRefused });
-//   room.create("Ann");            // or room.join("ABCD", "Ann")
+//   room.create("Ann");            // or room.join("ABCDEF", "Ann")
 //   room.send(new Uint8Array([1]))  // what the game's `input` receives
 
 const text = new TextEncoder();
-const REASONS = ["", "no-room", "full", "bad-name", "expired", "busy"];
-const TAKEN = 4001, REFUSED = 4002, RULES = 1008, DONE = 1000;
+const REASONS = ["", "no-room", "full", "bad-name", "expired", "busy", "too-many"];
+const CODE = 6, TAKEN = 4001, REFUSED = 4002, IDLE = 4003, RULES = 1008, DONE = 1000;
 // The server keeps the seat for 10 seconds.
 const GIVE_UP_MS = 10_000, SILENCE_MS = 5_000, TRY_MS = 4_000;
 
 /**
  * `onWelcome({ slot, code, again })`: there is a seat, new or recovered (`again`).
  * `onState(bytes)`: what the game wrote for this player.
- * `onStatus("online" | "reconnecting" | "lost" | "taken")`: "lost" means that the seat is gone.
- * `onRefused("no-room" | "full" | "bad-name" | "expired" | "busy")`
+ * `onStatus("online" | "reconnecting" | "lost" | "idle")`: "lost" means that the seat is gone, and
+ * "idle" that the game freed it because nobody was playing. "taken" would mean that it continues
+ * in another connection, but only this one knows its token.
+ * `onRefused("no-room" | "full" | "bad-name" | "busy" | "too-many")`: an expired seat is "lost".
+ * "too-many" means that this address has to wait a minute, or leave some of its rooms.
  */
 export function connect(url, on) {
   let ws = null, seat = null, cutAt = 0, retry = 0, watch = 0, heard = 0, closed = false;
@@ -55,6 +58,7 @@ export function connect(url, on) {
     mine.onopen = () => mine.send(first);
     mine.onclose = (e) => {
       if (e.code === TAKEN) return end("taken");
+      if (e.code === IDLE) return end("idle");
       if (e.code === REFUSED || e.code === RULES || e.code === DONE) return end("lost");
       cut();
     };
@@ -64,7 +68,7 @@ export function connect(url, on) {
       if (b[0] === 18) return on.onState?.(b.subarray(1));
       if (b[0] === 17) {
         const again = seat !== null;
-        seat = { slot: b[1], code: String.fromCharCode(...b.subarray(2, 6)), token: b.slice(6, 22) };
+        seat = { slot: b[1], code: String.fromCharCode(...b.subarray(2, 2 + CODE)), token: b.slice(2 + CODE, 18 + CODE) };
         cutAt = 0;
         on.onWelcome?.({ slot: seat.slot, code: seat.code, again });
         on.onStatus?.("online");
@@ -86,7 +90,7 @@ export function connect(url, on) {
     join: (code, name) => {
       const c = text.encode(code);
       // The server would read a shorter code together with the name.
-      if (c.length !== 4) return on.onRefused?.("no-room");
+      if (c.length !== CODE) return on.onRefused?.("no-room");
       seat = null; cutAt = 0; open(message(2, c, text.encode(name)));
     },
     /** Sends bytes to the game. Returns whether there was a connection for them. */

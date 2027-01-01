@@ -6,8 +6,9 @@ namespace red_sync
 pub enum Upgrade {
     /// The request hasn't arrived whole.
     More,
-    /// Send `reply`. WebSocket frames start after the first `used` bytes.
-    Accepted { reply: str, used: u64 },
+    /// Send `reply`. WebSocket frames start after the first `used` bytes. `from` is who a proxy
+    /// says that the visitor is, or nothing. Without a proxy, the visitor wrote it.
+    Accepted { reply: str, used: u64, from: str },
     /// Answer with this HTTP status and close.
     Refused { status: u16 },
 }
@@ -16,6 +17,21 @@ priv fn field(rx: [u8], head: http.RequestHead, name: str) -> str {
     let at = http.header(rx, head, name) ?? return ""
     let from = at.off.to_u64()
     std.text.from_utf8_slice(rx[from..from + at.len.to_u64()]) ?? ""
+}
+
+/// The last address of the last `X-Forwarded-For`: the one that the closest proxy added.
+priv fn forwarded(rx: [u8], head: http.RequestHead) -> str {
+    let from = head.headers.off.to_u64()
+    let text = std.text.from_utf8_slice(rx[from..from + head.headers.len.to_u64()]) ?? return ""
+    let out = ""
+    for line in text.split("\r\n") {
+        let colon = line.find(":") ?? continue
+        if !line[0..colon].eq_ignore_ascii_case("x-forwarded-for") { continue }
+        let value = line[colon + 1..line.len()]
+        let at = if (try value.rfind(",")) is .Ok(comma) { comma + 1 } else { 0 }
+        out = value[at..value.len()].trim().clone()
+    }
+    out
 }
 
 /// The host in `https://host:port`, or nothing.
@@ -56,7 +72,7 @@ pub fn upgrade(rx: [u8], allowed: [str]) -> Upgrade {
             let accept = http.websocket_accept_key(field(rx, head, "Sec-WebSocket-Key"))
             if accept.is_empty() { return .Refused { status: 400 } }
             let reply = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept\r\n\r\n"
-            .Accepted { reply, used: req.wire_len() }
+            .Accepted { reply, used: req.wire_len(), from: forwarded(rx, head) }
         },
     }
 }
@@ -77,10 +93,12 @@ pub enum Took {
 pub struct Inbox {
     pub rx: std.bytes.Bytes,
     pub msg: std.bytes.Bytes,
+    /// Frames taken, of any kind. Whoever reads it sets it back to 0.
+    pub frames: u64,
     priv open: bool,
 }
 
-pub fn Inbox.new() -> Inbox { Inbox { rx: std.bytes.Bytes.new(), msg: std.bytes.Bytes.new(), open: false } }
+pub fn Inbox.new() -> Inbox { Inbox { rx: std.bytes.Bytes.new(), msg: std.bytes.Bytes.new(), frames: 0, open: false } }
 
 /// Takes the next binary message of up to `max` bytes. Answers to pings are added to `out`.
 pub fn Inbox.take(mut i: Inbox, mut out: std.bytes.Bytes, max: u64) -> Took {
@@ -91,6 +109,7 @@ pub fn Inbox.take(mut i: Inbox, mut out: std.bytes.Bytes, max: u64) -> Took {
             .Frame { frame, consumed } => (frame, consumed),
         }
         i.rx.consume(used)
+        i.frames += 1
         if !f.masked { return .Broken }
         if f.opcode == http.WS_OPCODE_CLOSE { return .Closed }
         if f.opcode == http.WS_OPCODE_PING {

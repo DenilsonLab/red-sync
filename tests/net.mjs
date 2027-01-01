@@ -24,14 +24,26 @@ const player = () => {
   });
   return p;
 };
-const raw = () => new Promise((ok, no) => {
-  const s = secure ? tls.connect({ port, host: "localhost", ca }, () => ok(s)) : net.connect({ port, host: "127.0.0.1" }, () => ok(s));
+// Each one comes from its own address, unless it says which.
+let last = 0;
+const raw = (localAddress = `127.0.1.${++last}`, to = port) => new Promise((ok, no) => {
+  const s = secure ? tls.connect({ port: to, host: "127.0.0.1", servername: "localhost", localAddress, ca }, () => ok(s)) : net.connect({ port: to, host: "127.0.0.1", localAddress }, () => ok(s));
   s.got = Buffer.alloc(0); s.over = false;
   s.on("data", (d) => { s.got = Buffer.concat([s.got, d]); });
   s.on("close", () => { s.over = true; }); s.on("error", no);
 });
 const HELLO = "GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
 const frame = (...b) => Buffer.from([0x82, 0x80 | b.length, 0, 0, 0, 0, ...b]);
+// What the server says to the first message of a new connection: [17, ...] or [19, reason].
+const ask = async (from, first, to, hello = HELLO) => {
+  const s = await raw(from, to); s.on("error", () => {});
+  s.write(Buffer.concat([Buffer.from(hello), frame(...first)]));
+  const head = () => s.got.indexOf("\r\n\r\n") + 4;
+  await until("an answer", () => s.over || (head() > 3 && s.got.length > head() + 2));
+  s.answer = [...s.got.subarray(head() + 2)];
+  return s;
+};
+const TOO_MANY = [19, 6];
 
 const checks = {
   async "two players see each other"() {
@@ -46,7 +58,7 @@ const checks = {
     a.room.leave();
   },
   async "refusals arrive"() {
-    const a = player(); a.room.join("ZZZZ", "Ann");
+    const a = player(); a.room.join("ZZZZZZ", "Ann");
     await until("no-room", () => a.log.includes("no-room"));
     const b = player(); b.room.create("   ");
     await until("bad-name", () => b.log.includes("bad-name"));
@@ -81,6 +93,68 @@ const checks = {
     const s = await raw(); s.on("error", () => {});
     s.write(Buffer.concat([Buffer.from(HELLO), frame(1, 65), ...Array(400).fill(frame(4, 1))]));
     await until("closed", () => s.over);
+  },
+  async "pings and pieces of messages count too"() {
+    for (const kind of [0x89, 0x8a, 0x00]) {
+      const s = await raw(); s.on("error", () => {});
+      s.write(Buffer.concat([Buffer.from(HELLO), frame(1, 65), Buffer.from([0x02, 0x80, 0, 0, 0, 0]), ...Array(400).fill(Buffer.from([kind, 0x80, 0, 0, 0, 0]))]));
+      await until(`${kind} is closed`, () => s.over, 1500);
+    }
+  },
+  async "one address can't take every connection"() {
+    const many = await Promise.allSettled(Array.from({ length: 40 }, () => raw("127.0.2.1")));
+    for (const m of many) m.value?.on("error", () => {});
+    await sleep(500);
+    assert.equal(many.filter((m) => m.value && !m.value.over).length, 32);
+    assert.equal((await ask("127.0.2.2", [1, 65])).answer[0], 17);
+    for (const m of many) m.value?.destroy();
+    await sleep(300);
+    assert.equal((await ask("127.0.2.1", [1, 65])).answer[0], 17);
+  },
+  async "one address can't take every room"() {
+    const mine = []; for (let i = 0; i < 9; i++) mine.push(await ask("127.0.3.1", [1, 65]));
+    assert.deepEqual(mine.map((s) => s.answer[0]), [...Array(8).fill(17), 19]);
+    assert.deepEqual(mine[8].answer.slice(0, 2), TOO_MANY);
+    const other = await ask("127.0.3.2", [1, 65]);
+    assert.equal(other.answer[0], 17);
+    for (const s of [...mine, other]) s.destroy();
+  },
+  async "one address can't guess codes"() {
+    const host = await ask("127.0.4.1", [1, 65]), code = host.answer.slice(2, 8);
+    for (let i = 0; i < 32; i++) assert.deepEqual((await ask("127.0.4.2", [2, ...Buffer.from("QQQQQQ"), 66])).answer.slice(0, 2), [19, 1]);
+    assert.deepEqual((await ask("127.0.4.2", [2, ...code, 66])).answer.slice(0, 2), TOO_MANY);
+    assert.equal((await ask("127.0.4.3", [2, ...code, 66])).answer[0], 17);
+  },
+  async "behind a proxy, each visitor is who the proxy says"() {
+    if (secure) return;
+    const hello = (from) => HELLO.replace("\r\n\r\n", `\r\nX-Forwarded-For: ${from}\r\n\r\n`);
+    const rooms = async (to, source, from) => {
+      const all = []; for (let i = 0; i < 9; i++) all.push(await ask(source, [1, 65], to, hello(from(i))));
+      const n = all.filter((s) => s.answer[0] === 17).length;
+      for (const s of all) s.destroy();
+      return n;
+    };
+    const proxied = Number(process.argv[4]);
+    assert.equal(await rooms(proxied, "127.0.0.1", (i) => `10.0.0.${i}`), 9);
+    assert.equal(await rooms(proxied, "127.0.0.1", (i) => `10.0.1.${i}, 10.0.2.1`), 8);
+    // Nobody else can say who they are.
+    assert.equal(await rooms(proxied, "127.0.5.1", (i) => `10.0.3.${i}`), 8);
+    assert.equal(await rooms(port, "127.0.5.2", (i) => `10.0.4.${i}`), 8);
+    const lost = await raw("127.0.0.1", proxied); lost.on("error", () => {}); lost.write(HELLO);
+    await until("a proxy that says nothing is refused", () => lost.over);
+    assert(lost.got.includes("HTTP/1.1 400 "));
+    const held = []; for (let i = 0; i < 33; i++) { const s = await raw("127.0.0.1", proxied); s.on("error", () => {}); s.write(hello("10.0.9.9")); held.push(s); }
+    await until("too many", () => held[32].over);
+    assert(held[32].got.includes("HTTP/1.1 429 ") && !held[31].over);
+    for (const s of held) s.destroy();
+  },
+  async "a game can send a player away"() {
+    const a = player(); a.room.create("Ann");
+    await until("a room", () => a.seat);
+    a.room.send(Uint8Array.of(255));
+    await until("idle", () => a.log.includes("idle"));
+    await sleep(600);
+    assert.deepEqual(a.log, ["welcome", "online", "idle"]);
   },
   async "a cut player comes back to the same seat"() {
     const real = globalThis.WebSocket; let last;

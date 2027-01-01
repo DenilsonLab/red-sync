@@ -11,7 +11,7 @@ The server decides everything. Players only send what they press, and the server
 
 ## Your game
 
-A game is seven functions. This one shows everybody the last byte each player sent ([`examples/echo`](examples/echo) is the whole program):
+A game is seven functions, and an optional one. This one shows everybody the last byte each player sent ([`examples/echo`](examples/echo) is the whole program):
 
 | Function | When |
 |---|---|
@@ -21,6 +21,7 @@ A game is seven functions. This one shows everybody the last byte each player se
 | `input(slot, data)` | A message from a player. It can be anything: check it |
 | `tick()` | 30 times per second |
 | `write(slot, out)` | What this player sees, 15 times per second |
+| `dismisses(slot)` | Optional: true sends the player away, for example when they don't play |
 
 ```blood
 impl red_sync.Game for Echo { ... }
@@ -28,10 +29,10 @@ impl red_sync.Game for Echo { ... }
 red_sync.serve<Echo>(red_sync.Config { port: 9443, cert: move cert, key: move key })?
 ```
 
-Add it to your `package.blood`, and run `blood pkg lock` to see the grants that your `workspace.blood` needs:
+Add it to your `package.blood`, and run `blood pkg lock` to see the grants that your `workspace.blood` needs. `allow_ffi` is for one call to the system, which tells the address of each connection:
 
 ```blood
-Dep { name: "red_sync", source: .Git { url: "https://github.com/DenilsonLab/red-sync", rev: "4248875a6c9f8dd1aa40cd6667ffaf76fffc7e1e", path: "red_sync" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+Dep { name: "red_sync", source: .Git { url: "https://github.com/DenilsonLab/red-sync", rev: "db17846805b58287a815c6ff7e1d9c3f36a5f050", path: "red_sync" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true }
 ```
 
 ## Your page
@@ -44,10 +45,10 @@ import { connect } from "./red-sync.js";
 const room = connect("wss://localhost:9443", {
   onWelcome: ({ slot, code }) => {},
   onState: (bytes) => {},      // what `write` wrote
-  onStatus: (status) => {},    // online, reconnecting, lost, taken
-  onRefused: (reason) => {},   // no-room, full, bad-name, expired, busy
+  onStatus: (status) => {},    // online, reconnecting, lost, idle
+  onRefused: (reason) => {},   // no-room, full, bad-name, busy, too-many
 });
-room.create("Ann");            // or room.join("ABCD", "Ann")
+room.create("Ann");            // or room.join("ABCDEF", "Ann")
 room.send(Uint8Array.of(7));   // what `input` receives
 ```
 
@@ -55,7 +56,9 @@ room.send(Uint8Array.of(7));   // what `input` receives
 
 - 8 players per room. A player who loses the connection has 10 seconds to come back to the same seat.
 - Only pages of the same host can connect, on any port. `origins` allows others.
-- Each connection can send 200 messages per second of up to 1 KiB. A slow one misses states instead of piling them up. There is no limit per IP address.
+- Each connection can send 200 messages per second of up to 1 KiB, pings included. A slow one misses states instead of piling them up.
+- Each IP address can have 32 connections and 8 rooms open, and each minute it can open 32 rooms and try 32 wrong codes. `Limits.per_address` changes all of them. Behind a proxy, set `Config.proxy`, or everybody shares the limits of one address.
+- This stops one computer, and not an attack from thousands. For that, put a service such as Cloudflare in front.
 - One thread moves all the rooms. With [red-frog](https://github.com/DenilsonLab/red-frog), 480 players in 60 rooms took 13 % of one core with TLS.
 - Rooms live in memory: they end with the server.
 

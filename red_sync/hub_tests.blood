@@ -1,22 +1,26 @@
 /// Rooms, with a game that only remembers what happened to it.
 namespace red_sync
 
-priv struct Diary { text: str, ticks: u64 }
+priv struct Diary { text: str, ticks: u64, out: Option<u64> }
 
 priv impl Game for Diary {
-    fn fresh(_seed: u64) -> Self { Diary { text: "", ticks: 0 } }
+    fn fresh(_seed: u64) -> Self { Diary { text: "", ticks: 0, out: .None } }
     fn join(mut g: Self, slot: u64, name: str) { g.text.push("+$slot$name ") }
     fn online(mut g: Self, slot: u64, yes: bool) { g.text.push(if yes { "on$slot " } else { "off$slot " }) }
     fn leave(mut g: Self, slot: u64) { g.text.push("-$slot ") }
-    fn input(mut g: Self, slot: u64, data: [u8]) { g.text.push("$slot:${data.len} ") }
+    fn input(mut g: Self, slot: u64, data: [u8]) {
+        g.text.push("$slot:${data.len} ")
+        if data.len == 9 { g.out = .Some(slot) }
+    }
+    fn dismisses(g: Self, slot: u64) -> bool { g.out == .Some(slot) }
     fn tick(mut g: Self) { g.ticks += 1 }
     fn write(g: Self, slot: u64, mut out: std.bytes.Bytes) { out.push_str("$slot ${g.text}") }
 }
 
-priv fn hub() -> Hub<Diary> { Hub.new<Diary>(Limits { rooms: 3, seats: 8, grace_ms: 10_000 }) }
+priv fn hub() -> Hub<Diary> { Hub.new<Diary>(Limits { rooms: 3, seats: 8, grace_ms: 10_000, per_address: 32 }) }
 
 priv fn create(mut h: Hub<Diary>, conn: u64, name: str) -> Option<Welcome> needs { std.sys.Random } {
-    (try h.create(conn, std.bytes.of_str(name))).ok()
+    (try h.create(conn, conn, std.bytes.of_str(name))).ok()
 }
 
 /// Why joining failed, or nothing.
@@ -30,7 +34,7 @@ priv fn said(h: Hub<Diary>, w: Welcome) -> str {
     out.to_str() ?? "?"
 }
 
-test "a room has a code of four letters, and others join with it" {
+test "a room has a code of six letters, and others join with it" {
     provide { std.sys.Random.Live } {
         let h = hub()
         let .Some(a) = create(mut h, 1, "Ann") else { assert false; return }
@@ -40,7 +44,7 @@ test "a room has a code of four letters, and others join with it" {
         assert a.token != b.token
         // Lowercase is the same code.
         let low = a.code
-        for i in 0..4u64 { low[i] += 32 }
+        for i in 0..6u64 { low[i] += 32 }
         assert h.join(3, low, std.bytes.of_str("Cleo"))?.place.slot == 2
         h.input(b.place, [1, 2, 3])
         assert said(h, b) == "1 +0Ann +1Ben +2Cleo 1:3 "
@@ -51,7 +55,7 @@ test "what can't join is told why" {
     provide { std.sys.Random.Live } {
         let h = hub()
         let .Some(a) = create(mut h, 1, "Ann") else { assert false; return }
-        assert refusal(mut h, "????", "Ben") == .Some(.NoRoom)
+        assert refusal(mut h, "??????", "Ben") == .Some(.NoRoom)
         assert refusal(mut h, "AB", "Ben") == .Some(.NoRoom)
         assert refusal(mut h, a.code, "") == .Some(.BadName)
         assert refusal(mut h, a.code, "  \n ") == .Some(.BadName)
@@ -68,6 +72,22 @@ test "what can't join is told why" {
 test "names lose what can't be seen" {
     assert (clean_name(std.bytes.of_str("  Ann\u{0007} É  ")) ?? "") == "Ann É"
     assert (clean_name(std.bytes.of_str("twelve chars")) ?? "") == "twelve chars"
+}
+
+test "a name needs something that can be seen" {
+    for raw in ["\u{200B}\u{200B}", "\u{200D}", "\u{FE0F}", "\u{3164}", "\u{2800}", "\u{A0}\u{3000}", "\u{202E}", "\u{E0041}"] {
+        assert (try clean_name(std.bytes.of_str(raw))).err() == .Some(.BadName)
+    }
+    // What changes the direction of the text, or hides in it, is left out.
+    assert (clean_name(std.bytes.of_str("A\u{200B}n\u{202E}n")) ?? "") == "Ann"
+    // Strange spaces are spaces, and one is enough.
+    assert (clean_name(std.bytes.of_str("A\u{A0} \u{3000}B")) ?? "") == "A B"
+    // Accents can't pile up over the rest of the page.
+    assert (clean_name(std.bytes.of_str("Z\u{335}\u{336}\u{337}\u{338}o\u{308}")) ?? "") == "Z\u{335}\u{336}o\u{308}"
+    // Joined emoji and letters need their joiners.
+    for raw in ["👩\u{200D}🚀", "❤\u{FE0F}", "می\u{200C}خواهم", "José", "花子"] {
+        assert (clean_name(std.bytes.of_str(raw)) ?? "") == raw
+    }
 }
 
 test "a cut connection can come back within ten seconds" {
@@ -125,5 +145,42 @@ test "a room without players disappears, and old places do nothing" {
         assert said(h, c) == "0 +0Cleo "
         assert said(h, a) == ""
         assert said(h, b) == "0 +0Ben "
+    }
+}
+
+test "two players of a room never have the same name" {
+    provide { std.sys.Random.Live } {
+        let h = hub()
+        let .Some(a) = create(mut h, 1, "Ann") else { assert false; return }
+        for name in ["Ann", "ANN ", "Ann 2", "twelve chars", "Twelve Chars"] { let _ = h.join(2, a.code, std.bytes.of_str(name))? }
+        assert said(h, a) == "0 +0Ann +1Ann 2 +2ANN 3 +3Ann 2 2 +4twelve chars +5Twelve Cha 2 "
+    }
+}
+
+test "one address can't take every room" {
+    provide { std.sys.Random.Live } {
+        let h = Hub.new<Diary>(Limits { rooms: 9, per_address: 8 })
+        let ann = std.bytes.of_str("Ann")
+        let first = h.create(1, 7, ann)?
+        let _ = h.create(2, 7, ann)?
+        assert (try h.create(3, 7, ann)).err() == .Some(.TooMany)
+        let _ = h.create(4, 8, ann)?
+        h.leave(first.place)
+        h.tick(0)
+        let _ = h.create(5, 7, ann)?
+    }
+}
+
+test "a game can send a player away" {
+    provide { std.sys.Random.Live } {
+        let h = hub()
+        let .Some(a) = create(mut h, 1, "Ann") else { assert false; return }
+        let b = h.join(2, a.code, std.bytes.of_str("Ben"))?
+        h.input(b.place, [0; 9])
+        h.tick(0)
+        assert h.take_dismissed() == [2]
+        assert h.take_dismissed().is_empty()
+        assert said(h, a) == "0 +0Ann +1Ben 1:9 -1 "
+        assert said(h, b) == ""
     }
 }

@@ -1,0 +1,83 @@
+/// Who is connected from each address, so that one person can't take everything.
+namespace red_sync
+
+/// An address as a number. Whoever has an IPv6 address has all those with the same first half,
+/// so only that half counts.
+pub fn address(text: str) -> u64 fails { std.Malformed } {
+    if (try std.sys.Ipv4Addr.parse(text)) is .Ok(four) { return four.bits().to_u64() }
+    let six = std.sys.Ipv6Addr.parse(text)?
+    if six.hi == 0 && (six.lo >> 32) == 0xffff { six.lo & 0xffff_ffff } else { six.hi }
+}
+
+/// What an address did in this minute, and the connections it has.
+@derive(Copy)
+priv struct Guest { open: u64 = 0, made: u64 = 0, missed: u64 = 0 }
+
+pub struct Guests {
+    priv limit: u64,
+    priv list: std.Map<u64, Guest>,
+    priv minute: u64,
+}
+
+/// `limit` is `Limits.per_address`.
+pub fn Guests.new(limit: u64) -> Guests { Guests { limit, list: std.Map.new<u64, Guest>(), minute: 0 } }
+
+priv fn Guests.of(g: Guests, who: u64) -> Guest { g.list.lookup(who) ?? Guest {} }
+
+/// How many addresses are remembered.
+pub fn Guests.known(g: Guests) -> u64 { g.list.len() }
+
+/// A connection comes from `who`. Returns whether it can stay. If it does, `depart` has to follow.
+pub fn Guests.arrive(mut g: Guests, who: u64) -> bool {
+    let it = g.of(who)
+    if g.limit > 0 && it.open >= g.limit { return false }
+    it.open += 1
+    g.list.insert(who, it)
+    true
+}
+
+pub fn Guests.depart(mut g: Guests, who: u64) {
+    let it = g.of(who)
+    if it.open > 0 { it.open -= 1 }
+    if it.open + it.made + it.missed == 0 {
+        let _ = g.list.remove(who)
+    } else {
+        g.list.insert(who, it)
+    }
+}
+
+/// Whether `who` can open another room in this minute. Counts it.
+pub fn Guests.may_create(mut g: Guests, who: u64) -> bool {
+    let it = g.of(who)
+    if g.limit > 0 && it.made >= g.limit { return false }
+    it.made += 1
+    g.list.insert(who, it)
+    true
+}
+
+/// Whether `who` can try another code in this minute, after those that were wrong.
+pub fn Guests.may_guess(g: Guests, who: u64) -> bool { g.limit == 0 || g.of(who).missed < g.limit }
+
+/// `who` tried a code that no room has.
+pub fn Guests.missed(mut g: Guests, who: u64) {
+    let it = g.of(who)
+    it.missed += 1
+    g.list.insert(who, it)
+}
+
+/// Rooms that an address can have at once.
+pub fn Limits.rooms_each(l: Limits) -> u64 {
+    if l.per_address == 0 { l.rooms } else { std.num.max(l.per_address / 4, 1) }
+}
+
+/// Starts counting again once per minute, and forgets who isn't here.
+pub fn Guests.refresh(mut g: Guests, now_ms: u64) {
+    if now_ms < g.minute + 60_000 { return }
+    g.minute = now_ms
+    let here = std.Map.new<u64, Guest>()
+    for who in g.list.keys() {
+        let open = g.of(who).open
+        if open > 0 { here.insert(who, Guest { open }) }
+    }
+    g.list = move here
+}

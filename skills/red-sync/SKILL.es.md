@@ -33,15 +33,16 @@ Package {
     name: "mygame"
     entry: "mygame.main"
     caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    ffi: Ffi {}
     deps: [
-        Dep { name: "red_sync", source: .Git { url: "https://github.com/DenilsonLab/red-sync", rev: "4248875a6c9f8dd1aa40cd6667ffaf76fffc7e1e", path: "red_sync" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "red_sync", source: .Git { url: "https://github.com/DenilsonLab/red-sync", rev: "db17846805b58287a815c6ff7e1d9c3f36a5f050", path: "red_sync" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true }
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
         Dep { name: "tls.awslc", source: .Blood, caps: [.Fs, .Random], allow_ffi: true }
     ]
 }
 ```
 
-Ejecuta `blood pkg lock` dentro de `server/`, y guarda `package.lock` en Git. El repositorio es privado: Git necesita acceso. `rev` es un hash de commit completo; no hay etiquetas.
+Ejecuta `blood pkg lock` dentro de `server/`, y guarda `package.lock` en Git. El repositorio es privado: Git necesita acceso. `rev` es un hash de commit completo; no hay etiquetas. `ffi` y `allow_ffi` son para una llamada al sistema, la que dice la dirección de cada conexión.
 
 `server/main.blood`, completo. Solo `main` puede dar TLS, y hace falta también sin certificados:
 
@@ -70,8 +71,8 @@ impl red_sync.Game for Clicks {
     }
 }
 
-fn main() needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError, tls.Error, tls.ServerConfigError } {
-    provide { tls.awslc.Sys, tls.awslc.Live } {
+fn main() needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError, tls.Error, tls.ServerConfigError, std.Malformed } {
+    provide { tls.awslc.Sys, tls.awslc.Live, std.os.Libc } {
         red_sync.serve<Clicks>(red_sync.Config { port: 9443 })?
     }
 }
@@ -91,6 +92,7 @@ fn main() needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.
 | `online(slot, no)` | Se cortó la conexión. El sitio se guarda 10 segundos: suelta lo que estaba pulsado |
 | `online(slot, yes)` | El jugador ha vuelto. Puede llegar sin un `no` antes, y no llega después de `join` |
 | `leave(slot)` | El jugador se fue, o no volvió. Una sala sin nadie se cierra, y no se llama a ninguna función por eso |
+| `dismisses(slot)` | Opcional, después de cada `tick`. True deja libre el sitio, y la página recibe `idle`. Cuenta en `tick` cuánto lleva sin pulsar nada, y empieza de cero en `join` |
 
 ## `Config`
 
@@ -100,9 +102,16 @@ fn main() needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.
 | `public` | false | `false`: solo 127.0.0.1. `true`: todas las interfaces IPv4 |
 | `cert`, `key` | vacío | El contenido de los PEM, no las rutas. Vacío: `ws://`. Se leen una vez, al arrancar |
 | `origins` | vacío | Otros orígenes cuyas páginas pueden conectarse, tal como los manda el navegador: `https://example.com`, sin `/` al final |
-| `limits` | `Limits { rooms: 256, seats: 8, grace_ms: 10_000 }` | Más `seats` necesitan espacio en el juego. El cliente de JS se rinde a los 10 segundos, diga lo que diga `grace_ms` |
-| `rate`, `send_every` | 30, 2 | Ticks por segundo, y ticks por estado. 0 es un trap |
+| `limits` | `Limits { rooms: 256, seats: 8, grace_ms: 10_000, per_address: 32 }` | Más `seats` necesitan espacio en el juego. El cliente de JS se rinde a los 10 segundos, diga lo que diga `grace_ms`. `per_address`: mira más abajo |
+| `rate`, `send_every` | 30, 2 | Ticks por segundo, y ticks por estado. 0 cuenta como 1 |
 | `connections` | 1000 | Las que pasen de ahí se cierran al llegar. Cada una es un descriptor de archivo: mira `ulimit -n` |
+| `proxy` | vacío | La dirección IPv4 de un proxy que esté delante, como texto: `127.0.0.1`. Tiene que mandar `X-Forwarded-For`, y red-sync usa la última dirección que lleve. Sin la cabecera, 400. A los demás que la mandan no se les hace caso |
+
+## Límites por dirección
+
+`limits.per_address` son N conexiones a la vez. También permite N / 4 salas abiertas, y por minuto N salas creadas y N códigos equivocados. Si se pasa de conexiones, la conexión se cierra al llegar, o recibe un 429 detrás de un proxy. Si se pasa de lo demás, `too-many`. Con 0 no hay ninguno de estos límites: úsalo en pruebas de carga, que salen de una sola dirección.
+
+Quienes comparten dirección comparten sus límites: un colegio, una oficina, algunas redes de móvil. Si ese es tu público, sube N. Un visitante con IPv6, que solo llega a través de un proxy, cuenta por la primera mitad de su dirección.
 
 ## La página
 
@@ -112,9 +121,10 @@ Copia `js/red-sync.js`. Funciona en navegadores y en Node 22: `const room = conn
 - `onState(bytes)`: un `Uint8Array` con lo que escribió `write`.
 - `onStatus("online")`: justo después de cada `onWelcome`. `"reconnecting"`: se cortó la conexión, y está intentando volver.
 - `onStatus("lost")`: se acabó. No hay servidor, un 403, una regla rota, o ningún sitio al que volver. Nada dice cuál: mira la consola del navegador.
+- `onStatus("idle")`: el juego echó a este jugador, con `dismisses`. Enseña otra vez el menú.
 - `onStatus("taken")`: el sitio sigue en otra conexión. Este cliente no comparte su token, así que no se espera.
-- `onRefused(reason)`: `no-room`, `full` (8 jugadores), `bad-name` (de 1 a 12 caracteres), `busy` (256 salas). `expired` existe en el protocolo, pero este cliente lo convierte en `lost`.
-- `room.create(name)`, `room.join(code, name)`: el código tiene 4 letras, mayúsculas o minúsculas. Si ya hay un sitio, llama antes a `leave()`, o seguirá ocupado 10 segundos.
+- `onRefused(reason)`: `no-room`, `full` (8 jugadores), `bad-name` (de 1 a 12 caracteres, y alguno que se vea), `busy` (256 salas), `too-many` (esta dirección tiene demasiadas salas, o probó demasiado: hay que esperar un minuto). `expired` existe en el protocolo, pero este cliente lo convierte en `lost`.
+- `room.create(name)`, `room.join(code, name)`: el código tiene 6 letras, mayúsculas o minúsculas. Si ya hay un sitio, llama antes a `leave()`, o seguirá ocupado 10 segundos.
 - `room.send(bytes)`: un `Uint8Array` de hasta 1023 bytes. Devuelve false, y no manda nada, sin sitio o sin conexión.
 - `room.leave()`: deja el sitio ya. No llama a nada. Úsalo en `pagehide`. Al recargar la página se pierde el sitio.
 
@@ -126,7 +136,7 @@ Copia `js/red-sync.js`. Funciona en navegadores y en Node 22: `const room = conn
 - Pon un límite a todo lo que crece: puntos, `Vec`, posiciones. Comprueba antes de restar: `if x > 0 { x -= 1 }`.
 - Nunca te creas una posición o una puntuación de una página. Acepta solo lo que se pulsa.
 - En `write`, deja fuera lo que este `slot` no debe saber. Esconderlo en la página no esconde nada.
-- Los nombres los escriben desconocidos, pueden repetirse, y pueden llevar `<b>` o Unicode invisible. Enséñalos con `textContent`.
+- Los nombres los escriben desconocidos y pueden llevar `<b>`. red-sync quita los caracteres que no se ven, y numera los que se repiten en una sala: `Ann`, `Ann 2`. Enséñalos con `textContent`.
 - No bloquees ni hagas bucles largos: un solo hilo mueve todas las salas.
 
 ## Pruebas
@@ -141,11 +151,11 @@ WebSocket 13, cualquier ruta, sin extensiones. Mensajes binarios, con máscara, 
 
 | De | Mensaje |
 |---|---|
-| Cliente, el primero | `1` nombre · `2` código(4) nombre · `3` código(4) token(16), para volver |
+| Cliente, el primero | `1` nombre · `2` código(6) nombre · `3` código(6) token(16), para volver |
 | Cliente, después | `4` datos, para `input` · `5` irse |
-| Servidor | `17` slot(1) código(4) token(16) · `18` estado · `19` motivo(1), y cierra |
+| Servidor | `17` slot(1) código(6) token(16) · `18` estado · `19` motivo(1), y cierra |
 
-Motivos: 1 no-room, 2 full, 3 bad-name, 4 expired, 5 busy. Códigos de cierre: 1000 después de irse, 1001 el servidor se para, 1008 una regla rota, 4001 taken, 4002 rechazado. El primer mensaje tiene que llegar antes de 10 segundos desde la conexión. El servidor manda un ping cada 2 segundos, y corta a quien no dice nada en 6: contesta con pong. Sin cabecera `Origin` no se comprueba el origen. Los mensajes de texto, más de 1024 bytes contando el tipo, o más de 200 mensajes por segundo cierran con 1008.
+Motivos: 1 no-room, 2 full, 3 bad-name, 4 expired, 5 busy, 6 too-many. Códigos de cierre: 1000 después de irse, 1001 el servidor se para, 1008 una regla rota, 4001 taken, 4002 rechazado, 4003 idle. El primer mensaje tiene que llegar antes de 10 segundos desde la conexión. El servidor manda un ping cada 2 segundos, y corta a quien no dice nada en 6: contesta con pong. Sin cabecera `Origin` no se comprueba el origen. Los mensajes de texto, más de 1024 bytes contando el tipo, o más de 200 tramas por segundo cierran con 1008. Cuentan los ping, los pong y los trozos de un mensaje.
 
 ## Errores
 
@@ -153,14 +163,17 @@ Motivos: 1 no-room, 2 full, 3 bad-name, 4 expired, 5 busy. Códigos de cierre: 1
 |---|---|
 | `authority approval required`, `needs blood pkg lock` | Falta un `Dep`, un `Grant` o el lock. Copia las líneas que escribe, y ejecuta `blood pkg lock` dentro de `server/` |
 | `does not resolve to a workspace member` | Una dependencia `.Path` fuera de este workspace. Usa `.Git` |
-| `this call needs tls.Tls` | `serve` está fuera de `provide { tls.awslc.Sys, tls.awslc.Live }` |
+| `needs std.os.Libc`, `package does not declare capability .Ffi` | Falta `ffi: Ffi {}` en tu `package.blood`, `allow_ffi: true` en el `Dep`, o `std.os.Libc` en `provide` |
+| `this call needs tls.Tls` | `serve` está fuera de `provide { ... }` |
 | `blood failure: tls.ServerConfigError` | La clave no es la del certificado, o el certificado es `CA:TRUE`, como los hace `openssl req -x509`. Añade `-addext basicConstraints=critical,CA:FALSE` |
+| `blood failure: std.Malformed` | `proxy` no es una dirección |
 | `blood failure: std.sys.IoError` | El puerto está ocupado, o no se puede leer un archivo |
 | `blood trap: ...`, salida 101 | Un error en el juego. La línea está en el mensaje |
 | `lost` enseguida, 403 | El dominio de la página no es el del servidor: `127.0.0.1` no es `localhost`, y `file://` no tiene dominio. O un proxy no pasa `Host` |
 | `lost` enseguida, sin 403 | No hay servidor ahí, `ws://` contra `wss://`, o un certificado del que el navegador no se fía |
+| `lost` enseguida, 400 o 429 | Detrás de un proxy: no manda `X-Forwarded-For`, o este visitante tiene demasiadas conexiones. 429 para todos: falta `proxy` |
 | `lost` mientras se juega | Más de 200 mensajes por segundo, o uno demasiado largo. Manda solo los cambios |
 
 ## Límites
 
-Las salas viven en la memoria de un proceso, y terminan con él. No hay cuentas, salas públicas, chat, espectadores, ni límites por dirección IP. El estado va entero y sin comprimir: que sea pequeño.
+Las salas viven en la memoria de un proceso, y terminan con él. No hay cuentas, salas públicas, chat ni espectadores. Los límites por dirección frenan a un ordenador, no a miles: para eso, pon delante un servicio como Cloudflare. El estado va entero y sin comprimir: que sea pequeño.
