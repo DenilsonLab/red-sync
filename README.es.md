@@ -75,3 +75,7 @@ tests/net.sh
 ```
 
 La segunda hace conexiones reales con y sin TLS, y necesita Node y OpenSSL.
+
+## Licencia
+
+[MIT](LICENSE).
