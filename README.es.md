@@ -28,7 +28,7 @@ red_sync.serve<Echo>(red_sync.Config { port: 9443, cert: move cert, key: move ke
 Añádelo a tu `package.blood`, y ejecuta `blood pkg lock` para ver los permisos que necesita tu `workspace.blood`:
 
 ```blood
-Dep { name: "red_sync", source: .Git { url: "https://github.com/DenilsonLab/red-sync", tag: "v0.1.0", path: "red_sync" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+Dep { name: "red_sync", source: .Git { url: "https://github.com/DenilsonLab/red-sync", rev: "4248875a6c9f8dd1aa40cd6667ffaf76fffc7e1e", path: "red_sync" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
 ```
 
 ## Tu página
