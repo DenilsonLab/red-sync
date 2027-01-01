@@ -1,0 +1,23 @@
+/// What a game gives to `red_sync`: its rules. The library knows nothing about them.
+///
+/// A mistake that stops the program (an overflow, an index out of range) stops every room, so
+/// `input` must accept any bytes at all.
+namespace red_sync
+
+/// The state of one room. Players are numbered from 0 by `slot`, up to `Limits.seats`.
+pub trait Game {
+    /// A new room. The same seed gives the same game.
+    fn fresh(seed: u64) -> Self
+    /// Somebody took `slot`.
+    fn join(mut g: Self, slot: u64, name: str)
+    /// The connection of `slot` was cut, or is back.
+    fn online(mut g: Self, slot: u64, yes: bool)
+    /// `slot` is free again.
+    fn leave(mut g: Self, slot: u64)
+    /// A message from the page of `slot`. It can be anything: don't trust it.
+    fn input(mut g: Self, slot: u64, data: [u8])
+    /// One step of time.
+    fn tick(mut g: Self)
+    /// What `slot` must know now, added to `out`.
+    fn write(g: Self, slot: u64, mut out: std.bytes.Bytes)
+}

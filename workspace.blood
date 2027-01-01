@@ -1,0 +1,4 @@
+Workspace {
+    members: ["red_sync", "examples/echo"]
+    grants: [Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }]
+}

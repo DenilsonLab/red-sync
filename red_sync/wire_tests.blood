@@ -1,0 +1,109 @@
+/// The WebSocket handshake and frames, with good and hostile input.
+namespace red_sync
+
+priv fn ask(extra: str) -> Upgrade {
+    upgrade(std.bytes.of_str("GET /play HTTP/1.1\r\nHost: game.test:9443\r\n$extra\r\n"), [])
+}
+
+priv const GOOD: str = "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+
+priv fn status(u: Upgrade) -> u16 {
+    match u { .Refused { status } => status, .More => 0, .Accepted { .. } => 101 }
+}
+
+/// A frame as a browser sends it: masked.
+priv fn frame(fin: bool, opcode: u8, payload: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    http.ws_encode_frame_into(mut out, fin, opcode, payload, .Some([1, 2, 3, 4]))
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn inbox(parts: [Vec<u8>]) -> Inbox {
+    let i = Inbox.new()
+    for p in parts { i.rx.push_bytes(p) }
+    i
+}
+
+test "the sample handshake of RFC 6455 is accepted" {
+    let .Accepted { reply, used } = ask(GOOD) else { assert false; return }
+    assert reply.contains("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n")
+    assert reply.starts_with("HTTP/1.1 101 ") && reply.ends_with("\r\n\r\n")
+    assert used == 42 + GOOD.len() + 2
+}
+
+test "half a handshake waits for the rest" {
+    assert status(upgrade(std.bytes.of_str("GET / HTTP/1.1\r\nHost: a"), [])) == 0
+    assert status(upgrade([], [])) == 0
+}
+
+test "what isn't a WebSocket handshake is refused" {
+    assert status(ask("")) == 426
+    assert status(ask(GOOD.replace("13", "8"))) == 426
+    assert status(ask(GOOD.replace("websocket", "h2c"))) == 426
+    assert status(ask(GOOD.replace("dGhl", "!!!!"))) == 400
+    assert status(upgrade(std.bytes.of_str("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\n$GOOD\r\n"), [])) == 426
+    assert status(upgrade(std.bytes.of_str("\x01\x02 nonsense\r\n\r\n"), [])) == 400
+}
+
+test "only pages of the same host, or of an allowed origin, connect" {
+    assert status(ask("${GOOD}Origin: https://game.test:8443\r\n")) == 101
+    assert status(ask("${GOOD}Origin: https://GAME.test\r\n")) == 101
+    assert status(ask("${GOOD}Origin: https://evil.test\r\n")) == 403
+    assert status(ask("${GOOD}Origin: https://game.test.evil.test\r\n")) == 403
+    assert status(ask("${GOOD}Origin: null\r\n")) == 403
+    let raw = std.bytes.of_str("GET / HTTP/1.1\r\nHost: game.test\r\n${GOOD}Origin: https://site.test\r\n\r\n")
+    assert status(upgrade(raw, ["https://site.test"])) == 101
+}
+
+test "a masked message arrives, whole or in fragments" {
+    let out = std.bytes.Bytes.new()
+    let i = inbox([frame(true, 2, [7, 8, 9]), frame(false, 2, [1]), frame(true, 9, [5]), frame(true, 0, [2])])
+    assert i.take(mut out, 100) is .Message
+    assert i.msg.view_of() == [7, 8, 9]
+    assert i.take(mut out, 100) is .Message
+    assert i.msg.view_of() == [1, 2]
+    assert out.view_of() == [0x8a, 1, 5]
+    assert i.take(mut out, 100) is .Waiting
+}
+
+test "a message can arrive one byte at a time" {
+    let out = std.bytes.Bytes.new()
+    let i = Inbox.new()
+    let all = frame(true, 2, [4, 5])
+    for n in 0..all.len() {
+        assert i.take(mut out, 100) is .Waiting
+        i.rx.push_byte(all[n])
+    }
+    assert i.take(mut out, 100) is .Message
+    assert i.msg.view_of() == [4, 5]
+}
+
+/// What the first read of these frames gives that isn't a message.
+priv fn first(parts: [Vec<u8>]) -> Took {
+    let out = std.bytes.Bytes.new()
+    let i = inbox(parts)
+    i.take(mut out, 100)
+}
+
+test "broken frames end the connection" {
+    let big: Vec<u8> = Vec.filled(101, 0)
+    let half: Vec<u8> = Vec.filled(60, 0)
+    assert first([frame(true, 2, big)]) is .Broken
+    assert first([[0x82, 1, 7]]) is .Broken      // not masked
+    assert first([frame(true, 0, [1])]) is .Broken // continues nothing
+    assert first([frame(false, 2, [1]), frame(true, 2, [1])]) is .Broken
+    assert first([frame(false, 2, half), frame(true, 0, half)]) is .Broken
+    assert first([frame(true, 1, [65])]) is .Broken // text
+    assert first([[0xff, 0xff, 0xff, 0xff]]) is .Broken
+    assert first([frame(true, 8, [])]) is .Closed
+}
+
+test "no bytes at all can break the reader" (seed: u64, mut t: std.Tape) {
+    let out = std.bytes.Bytes.new()
+    let i = Inbox.new()
+    for _ in 0..40 { i.rx.push_byte(t.pick(256).to_u8()) }
+    for _ in 0..50 {
+        if !(i.take(mut out, 100) is .Message) { break }
+    }
+    let _ = upgrade(i.rx.view_of(), [])
+}

@@ -1,0 +1,109 @@
+/// The WebSocket side of a connection: the handshake, and whole messages out of frames.
+/// Nothing here touches a socket.
+namespace red_sync
+
+/// What the first bytes of a connection ask for.
+pub enum Upgrade {
+    /// The request hasn't arrived whole.
+    More,
+    /// Send `reply`. WebSocket frames start after the first `used` bytes.
+    Accepted { reply: str, used: u64 },
+    /// Answer with this HTTP status and close.
+    Refused { status: u16 },
+}
+
+priv fn field(rx: [u8], head: http.RequestHead, name: str) -> str {
+    let at = http.header(rx, head, name) ?? return ""
+    let from = at.off.to_u64()
+    std.text.from_utf8_slice(rx[from..from + at.len.to_u64()]) ?? ""
+}
+
+/// The host in `https://host:port`, or nothing.
+priv fn origin_host(origin: str) -> str {
+    let at = origin.find("://") ?? return ""
+    without_port(origin[at + 3..origin.len()])
+}
+
+priv fn without_port(host: str) -> str {
+    // An IPv6 address has its own colons, inside brackets.
+    let from = if host.starts_with("[") { host.find("]") ?? return "" } else { 0 }
+    let end = host.find_from(":", from) ?? host.len()
+    host[0..end].clone()
+}
+
+/// A browser says which page is connecting. Without this, any page could play through a visitor.
+priv fn origin_ok(origin: str, host: str, allowed: [str]) -> bool {
+    if origin.is_empty() { return true }
+    for a in allowed { if a == origin { return true } }
+    let from = origin_host(origin)
+    !from.is_empty() && std.text.eq_ignore_ascii_case(from, without_port(host))
+}
+
+/// Reads the HTTP request that opens a WebSocket. Pages of the same host are accepted on any port,
+/// and those of other origins only if they are in `allowed`, such as `https://example.com`.
+pub fn upgrade(rx: [u8], allowed: [str]) -> Upgrade {
+    let scan: u64 = 0
+    match http.next_request(rx, mut scan, 0) {
+        .More => .More,
+        .Refused { status, .. } => .Refused { status },
+        .Whole { req } => {
+            let head = req.head
+            let protocol = head.upgrade_protocol(rx) ?? ""
+            if !(head.method is .Get) || !std.text.eq_ignore_ascii_case(protocol, "websocket") || field(rx, head, "Sec-WebSocket-Version") != "13" {
+                return .Refused { status: 426 }
+            }
+            if !origin_ok(field(rx, head, "Origin"), field(rx, head, "Host"), allowed) { return .Refused { status: 403 } }
+            let accept = http.websocket_accept_key(field(rx, head, "Sec-WebSocket-Key"))
+            if accept.is_empty() { return .Refused { status: 400 } }
+            let reply = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept\r\n\r\n"
+            .Accepted { reply, used: req.wire_len() }
+        },
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Took {
+    /// More bytes are needed.
+    Waiting,
+    /// A whole message is in `Inbox.msg`.
+    Message,
+    /// The other side said goodbye.
+    Closed,
+    /// The other side broke the rules: close the connection.
+    Broken,
+}
+
+/// The bytes received and not yet used, and the message being put together.
+pub struct Inbox {
+    pub rx: std.bytes.Bytes,
+    pub msg: std.bytes.Bytes,
+    priv open: bool,
+}
+
+pub fn Inbox.new() -> Inbox { Inbox { rx: std.bytes.Bytes.new(), msg: std.bytes.Bytes.new(), open: false } }
+
+/// Takes the next binary message of up to `max` bytes. Answers to pings are added to `out`.
+pub fn Inbox.take(mut i: Inbox, mut out: std.bytes.Bytes, max: u64) -> Took {
+    loop {
+        let (f, used) = match http.ws_decode_frame(i.rx.view_of(), max) {
+            .Incomplete => return .Waiting,
+            .TooLarge { .. } | .Malformed => return .Broken,
+            .Frame { frame, consumed } => (frame, consumed),
+        }
+        i.rx.consume(used)
+        if !f.masked { return .Broken }
+        if f.opcode == http.WS_OPCODE_CLOSE { return .Closed }
+        if f.opcode == http.WS_OPCODE_PING {
+            http.ws_encode_frame_into(mut out, true, http.WS_OPCODE_PONG, f.payload, .None)
+            continue
+        }
+        if f.opcode == http.WS_OPCODE_PONG { continue }
+        let goes_on = f.opcode == http.WS_OPCODE_CONTINUATION
+        if f.opcode == http.WS_OPCODE_TEXT || goes_on != i.open { return .Broken }
+        if !goes_on { i.msg.clear() }
+        if i.msg.len() + f.payload.len() > max { return .Broken }
+        i.msg.push_bytes(f.payload)
+        i.open = !f.fin
+        if f.fin { return .Message }
+    }
+}
