@@ -11,7 +11,7 @@ The server decides everything. Players only send what they press, and the server
 
 ## Your game
 
-A game is seven functions, and an optional one. This one shows everybody the last byte each player sent ([`examples/echo`](examples/echo) is the whole program):
+A game is seven functions, and three optional ones. This one shows everybody the last byte each player sent ([`examples/echo`](examples/echo) is the whole program):
 
 | Function | When |
 |---|---|
@@ -22,6 +22,8 @@ A game is seven functions, and an optional one. This one shows everybody the las
 | `tick()` | 30 times per second |
 | `write(slot, out)` | What this player sees, 15 times per second |
 | `dismisses(slot)` | Optional: true sends the player away, for example when they don't play |
+| `allows(name)` | Optional: false refuses a name |
+| `welcome_all()` | Optional: the room that just opened is for anybody, and not for who has the code |
 
 ```blood
 impl red_sync.Game for Echo { ... }
@@ -32,7 +34,7 @@ red_sync.serve<Echo>(red_sync.Config { port: 9443, cert: move cert, key: move ke
 Add it to your `package.blood`, and run `blood pkg lock` to see the grants that your `workspace.blood` needs. `allow_ffi` is for one call to the system, which tells the address of each connection:
 
 ```blood
-Dep { name: "red_sync", source: .Git { url: "https://github.com/DenilsonLab/red-sync", rev: "db17846805b58287a815c6ff7e1d9c3f36a5f050", path: "red_sync" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true }
+Dep { name: "red_sync", source: .Git { url: "https://github.com/DenilsonLab/red-sync", rev: "a2aae1603fe248c0355374caaeb340ecf1f175b6", path: "red_sync" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true }
 ```
 
 ## Your page
@@ -46,9 +48,9 @@ const room = connect("wss://localhost:9443", {
   onWelcome: ({ slot, code }) => {},
   onState: (bytes) => {},      // what `write` wrote
   onStatus: (status) => {},    // online, reconnecting, lost, idle
-  onRefused: (reason) => {},   // no-room, full, bad-name, busy, too-many
+  onRefused: (reason) => {},   // no-room, full, bad-name, busy, too-many, not-allowed
 });
-room.create("Ann");            // or room.join("ABCDEF", "Ann")
+room.create("Ann");            // or room.join("ABCDEF", "Ann"), or room.play("Ann") with anybody
 room.send(Uint8Array.of(7));   // what `input` receives
 ```
 

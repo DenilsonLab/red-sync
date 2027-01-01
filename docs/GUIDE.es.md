@@ -7,7 +7,7 @@ Vas a hacer *Catch the coin*: hasta 8 jugadores caminan por un tablero y compite
 Necesitas:
 
 - [Blood](https://github.com/anomalyco/blood/releases) 0.0.29, la versión con la que se probó esta guía, y Clang 16 o más nuevo.
-- Git con acceso a este repositorio, que es privado.
+- Git.
 - Algo que sirva archivos. Aquí es Python 3.
 
 ## 1. El proyecto
@@ -42,7 +42,7 @@ Package {
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     ffi: Ffi {}
     deps: [
-        Dep { name: "red_sync", source: .Git { url: "https://github.com/DenilsonLab/red-sync", rev: "db17846805b58287a815c6ff7e1d9c3f36a5f050", path: "red_sync" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "red_sync", source: .Git { url: "https://github.com/DenilsonLab/red-sync", rev: "a2aae1603fe248c0355374caaeb340ecf1f175b6", path: "red_sync" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true }
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
         Dep { name: "tls.awslc", source: .Blood, caps: [.Fs, .Random], allow_ffi: true }
     ]
@@ -294,6 +294,7 @@ const REFUSED = {
   "bad-name": "Write a name of 1 to 12 characters.",
   "busy": "The server is full. Try again later.",
   "too-many": "Too many tries, or too many rooms. Wait a minute.",
+  "not-allowed": "Choose another name.",
 };
 
 const $ = (id) => document.getElementById(id);

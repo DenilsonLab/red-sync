@@ -8,6 +8,11 @@ namespace red_sync
 pub trait Game {
     /// A new room. The same seed gives the same game.
     fn fresh(seed: u64) -> Self
+    /// The room is for anybody who wants to play, and not for who has its code. Called once, after
+    /// `fresh`.
+    fn welcome_all(mut _g: Self) {}
+    /// Whether somebody can have this name. It comes without invisible characters.
+    fn allows(_name: str) -> bool { true }
     /// Somebody took `slot`.
     fn join(mut g: Self, slot: u64, name: str)
     /// The connection of `slot` was cut, or is back.

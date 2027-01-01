@@ -14,11 +14,11 @@ pub struct Limits {
 
 /// Why somebody couldn't enter.
 @derive(Copy, Eq, Show)
-pub enum Refusal { NoRoom, Full, BadName, Expired, Busy, TooMany }
+pub enum Refusal { NoRoom, Full, BadName, Expired, Busy, TooMany, NotAllowed }
 
 /// The number of a refusal in the protocol.
 pub fn Refusal.code(r: Refusal) -> u8 {
-    match r { .NoRoom => 1, .Full => 2, .BadName => 3, .Expired => 4, .Busy => 5, .TooMany => 6 }
+    match r { .NoRoom => 1, .Full => 2, .BadName => 3, .Expired => 4, .Busy => 5, .TooMany => 6, .NotAllowed => 7 }
 }
 
 /// A seat of a room. It stops working when the seat is freed, even if the room's position in
@@ -48,6 +48,8 @@ priv struct Room<G> {
     open: bool,
     serial: u64,
     code: [u8; 6],
+    /// For anybody, and not only for who has the code.
+    public: bool,
     /// The address that opened it.
     owner: u64,
     seats: Vec<Seat>,
@@ -173,9 +175,31 @@ priv fn Hub.find<G: Game + std.Storable>(h: Hub<G>, code: [u8]) -> u64 fails { R
     fail .NoRoom
 }
 
+/// The name that the game will see.
+priv fn named<G: Game + std.Storable>(raw: [u8]) -> str fails { Refusal } {
+    let name = clean_name(raw)?
+    if !Game.allows<G>(name) { fail .NotAllowed }
+    name
+}
+
 /// Opens a room with `conn` in its first seat. `who` is its address, as a number.
 pub fn Hub.create<G: Game + std.Storable>(mut h: Hub<G>, conn: u64, who: u64, name: [u8]) -> Welcome needs { std.sys.Random } fails { Refusal } {
-    let clean = clean_name(name)?
+    h.begin(conn, who, named<G>(name)?, false)?
+}
+
+/// Takes a free seat in a room for anybody, or opens one.
+pub fn Hub.play<G: Game + std.Storable>(mut h: Hub<G>, conn: u64, who: u64, name: [u8]) -> Welcome needs { std.sys.Random } fails { Refusal } {
+    let clean = named<G>(name)?
+    for i in 0..h.rooms.len() {
+        if !h.rooms[i].open || !h.rooms[i].public { continue }
+        let free = false
+        for s in h.rooms[i].seats { if !s.taken { free = true } }
+        if free { return h.sit(i, conn, clean)? }
+    }
+    h.begin(conn, who, clean, true)?
+}
+
+priv fn Hub.begin<G: Game + std.Storable>(mut h: Hub<G>, conn: u64, who: u64, clean: str, public: bool) -> Welcome needs { std.sys.Random } fails { Refusal } {
     let mine: u64 = 0
     for r in h.rooms { if r.open && r.owner == who { mine += 1 } }
     if mine >= h.limits.rooms_each() { fail .TooMany }
@@ -193,7 +217,8 @@ pub fn Hub.create<G: Game + std.Storable>(mut h: Hub<G>, conn: u64, who: u64, na
     let seats: Vec<Seat> = []
     for _ in 0..h.limits.seats { seats.push(Seat {}) }
     h.serial += 1
-    let room = Room { open: true, serial: h.serial, code, owner: who, seats, game: Game.fresh<G>(seed) }
+    let room = Room { open: true, serial: h.serial, code, public, owner: who, seats, game: Game.fresh<G>(seed) }
+    if public { room.game.welcome_all() }
     if at == h.rooms.len() { h.rooms.push(move room) } else { h.rooms[at] = move room }
     h.sit(at, conn, clean)?
 }
@@ -201,7 +226,7 @@ pub fn Hub.create<G: Game + std.Storable>(mut h: Hub<G>, conn: u64, who: u64, na
 /// Takes a free seat in the room with this code.
 pub fn Hub.join<G: Game + std.Storable>(mut h: Hub<G>, conn: u64, code: [u8], name: [u8]) -> Welcome needs { std.sys.Random } fails { Refusal } {
     let at = h.find(code)?
-    h.sit(at, conn, clean_name(name)?)?
+    h.sit(at, conn, named<G>(name)?)?
 }
 
 priv fn Hub.sit<G: Game + std.Storable>(mut h: Hub<G>, at: u64, conn: u64, name: str) -> Welcome needs { std.sys.Random } fails { Refusal } {
