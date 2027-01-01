@@ -12,6 +12,8 @@ priv impl Game for Diary {
         g.text.push("$slot:${data.len} ")
         if data.len == 9 { g.out = .Some(slot) }
     }
+    fn allows(name: str) -> bool { !name.contains("Bad") }
+    fn welcome_all(mut g: Self) { g.text.push("all ") }
     fn dismisses(g: Self, slot: u64) -> bool { g.out == .Some(slot) }
     fn tick(mut g: Self) { g.ticks += 1 }
     fn write(g: Self, slot: u64, mut out: std.bytes.Bytes) { out.push_str("$slot ${g.text}") }
@@ -182,5 +184,51 @@ test "a game can send a player away" {
         assert h.take_dismissed().is_empty()
         assert said(h, a) == "0 +0Ann +1Ben 1:9 -1 "
         assert said(h, b) == ""
+    }
+}
+
+test "a game can refuse a name" {
+    provide { std.sys.Random.Live } {
+        let h = hub()
+        let .Some(a) = create(mut h, 1, "Ann") else { assert false; return }
+        assert refusal(mut h, a.code, "Bad Ben") == .Some(.NotAllowed)
+        // It sees the name without what is hidden in it.
+        assert refusal(mut h, a.code, "B\u{200B}ad") == .Some(.NotAllowed)
+        assert (try h.create(2, 2, std.bytes.of_str("Bad"))).err() == .Some(.NotAllowed)
+        assert (try h.play(3, 3, std.bytes.of_str("Bad"))).err() == .Some(.NotAllowed)
+        assert h.rooms_open() == 1 && said(h, a) == "0 +0Ann "
+    }
+}
+
+test "who plays with anybody gets a seat in an open room, never in a room with friends" {
+    provide { std.sys.Random.Live } {
+        let h = Hub.new<Diary>(Limits { rooms: 4, seats: 2, per_address: 8 })
+        let .Some(friends) = create(mut h, 1, "Ann") else { assert false; return }
+        let a = h.play(2, 2, std.bytes.of_str("Ben"))?
+        let b = h.play(3, 3, std.bytes.of_str("Cleo"))?
+        assert a.code == b.code && a.code != friends.code
+        assert said(h, b) == "1 all +0Ben +1Cleo "
+        // That one is full, so another opens.
+        let c = h.play(4, 4, std.bytes.of_str("Dan"))?
+        assert c.code != a.code && h.rooms_open() == 3
+        // A free seat comes before a new room.
+        h.leave(b.place)
+        assert h.play(5, 5, std.bytes.of_str("Eva"))?.code == a.code
+        // The code is good for friends too, and the limits are the same.
+        assert h.join(6, c.code, std.bytes.of_str("Fay"))?.place.slot == 1
+        let _ = h.play(7, 7, std.bytes.of_str("Gus"))?
+        let _ = h.play(8, 8, std.bytes.of_str("Hal"))?
+        assert (try h.play(9, 9, std.bytes.of_str("Ida"))).err() == .Some(.Busy)
+    }
+}
+
+test "a room for friends in the place of an open one isn't open" {
+    provide { std.sys.Random.Live } {
+        let h = hub()
+        let a = h.play(1, 1, std.bytes.of_str("Ann"))?
+        h.leave(a.place)
+        h.tick(0)
+        let .Some(b) = create(mut h, 2, "Ben") else { assert false; return }
+        assert h.play(3, 3, std.bytes.of_str("Cleo"))?.code != b.code
     }
 }

@@ -1,11 +1,11 @@
 // The browser side of red-sync. It keeps the connection, and comes back after a cut.
 //
 //   const room = connect("wss://localhost:9443", { onWelcome, onState, onStatus, onRefused });
-//   room.create("Ann");            // or room.join("ABCDEF", "Ann")
+//   room.create("Ann");            // or room.join("ABCDEF", "Ann"), or room.play("Ann")
 //   room.send(new Uint8Array([1]))  // what the game's `input` receives
 
 const text = new TextEncoder();
-const REASONS = ["", "no-room", "full", "bad-name", "expired", "busy", "too-many"];
+const REASONS = ["", "no-room", "full", "bad-name", "expired", "busy", "too-many", "not-allowed"];
 const CODE = 6, TAKEN = 4001, REFUSED = 4002, IDLE = 4003, RULES = 1008, DONE = 1000;
 // The server keeps the seat for 10 seconds.
 const GIVE_UP_MS = 10_000, SILENCE_MS = 5_000, TRY_MS = 4_000;
@@ -16,7 +16,8 @@ const GIVE_UP_MS = 10_000, SILENCE_MS = 5_000, TRY_MS = 4_000;
  * `onStatus("online" | "reconnecting" | "lost" | "idle")`: "lost" means that the seat is gone, and
  * "idle" that the game freed it because nobody was playing. "taken" would mean that it continues
  * in another connection, but only this one knows its token.
- * `onRefused("no-room" | "full" | "bad-name" | "busy" | "too-many")`: an expired seat is "lost".
+ * `onRefused("no-room" | "full" | "bad-name" | "busy" | "too-many" | "not-allowed")`: an expired
+ * seat is "lost". "not-allowed" means that the game doesn't want that name.
  * "too-many" means that this address has to wait a minute, or leave some of its rooms.
  */
 export function connect(url, on) {
@@ -93,6 +94,8 @@ export function connect(url, on) {
       if (c.length !== CODE) return on.onRefused?.("no-room");
       seat = null; cutAt = 0; open(message(2, c, text.encode(name)));
     },
+    /** With anybody: a seat in an open room, or in a new one. */
+    play: (name) => { seat = null; cutAt = 0; open(message(6, text.encode(name))); },
     /** Sends bytes to the game. Returns whether there was a connection for them. */
     send: (bytes) => {
       if (!seat || ws?.readyState !== 1 || cutAt) return false;

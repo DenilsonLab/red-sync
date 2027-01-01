@@ -42,7 +42,7 @@ Package {
 }
 ```
 
-Ejecuta `blood pkg lock` dentro de `server/`, y guarda `package.lock` en Git. El repositorio es privado: Git necesita acceso. `rev` es un hash de commit completo; no hay etiquetas. `ffi` y `allow_ffi` son para una llamada al sistema, la que dice la dirección de cada conexión.
+Ejecuta `blood pkg lock` dentro de `server/`, y guarda `package.lock` en Git. `rev` es un hash de commit completo; no hay etiquetas. `ffi` y `allow_ffi` son para una llamada al sistema, la que dice la dirección de cada conexión.
 
 `server/main.blood`, completo. Solo `main` puede dar TLS, y hace falta también sin certificados:
 
@@ -93,6 +93,8 @@ fn main() needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.
 | `online(slot, yes)` | El jugador ha vuelto. Puede llegar sin un `no` antes, y no llega después de `join` |
 | `leave(slot)` | El jugador se fue, o no volvió. Una sala sin nadie se cierra, y no se llama a ninguna función por eso |
 | `dismisses(slot)` | Opcional, después de cada `tick`. True deja libre el sitio, y la página recibe `idle`. Cuenta en `tick` cuánto lleva sin pulsar nada, y empieza de cero en `join` |
+| `allows(name)` | Opcional, sin partida: se pregunta antes de dar un sitio. El nombre llega limpio. Con false, la página recibe `not-allowed` |
+| `welcome_all()` | Opcional, una vez después de `fresh`, si la sala se abrió con `play`. Ahí nadie se conoce: empieza solo, sin esperar a un anfitrión |
 
 ## `Config`
 
@@ -123,8 +125,8 @@ Copia `js/red-sync.js`. Funciona en navegadores y en Node 22: `const room = conn
 - `onStatus("lost")`: se acabó. No hay servidor, un 403, una regla rota, o ningún sitio al que volver. Nada dice cuál: mira la consola del navegador.
 - `onStatus("idle")`: el juego echó a este jugador, con `dismisses`. Enseña otra vez el menú.
 - `onStatus("taken")`: el sitio sigue en otra conexión. Este cliente no comparte su token, así que no se espera.
-- `onRefused(reason)`: `no-room`, `full` (8 jugadores), `bad-name` (de 1 a 12 caracteres, y alguno que se vea), `busy` (256 salas), `too-many` (esta dirección tiene demasiadas salas, o probó demasiado: hay que esperar un minuto). `expired` existe en el protocolo, pero este cliente lo convierte en `lost`.
-- `room.create(name)`, `room.join(code, name)`: el código tiene 6 letras, mayúsculas o minúsculas. Si ya hay un sitio, llama antes a `leave()`, o seguirá ocupado 10 segundos.
+- `onRefused(reason)`: `no-room`, `full` (8 jugadores), `bad-name` (de 1 a 12 caracteres, y alguno que se vea), `busy` (256 salas), `too-many` (esta dirección tiene demasiadas salas, o probó demasiado: hay que esperar un minuto), `not-allowed` (el juego rechazó el nombre, con `allows`). `expired` existe en el protocolo, pero este cliente lo convierte en `lost`.
+- `room.create(name)`, `room.join(code, name)`: el código tiene 6 letras, mayúsculas o minúsculas. `room.play(name)` toma un sitio libre en una sala para cualquiera, o abre una, y nunca entra en una sala hecha con `create`. En los límites cuenta como una sala creada. Si ya hay un sitio, llama antes a `leave()`, o seguirá ocupado 10 segundos.
 - `room.send(bytes)`: un `Uint8Array` de hasta 1023 bytes. Devuelve false, y no manda nada, sin sitio o sin conexión.
 - `room.leave()`: deja el sitio ya. No llama a nada. Úsalo en `pagehide`. Al recargar la página se pierde el sitio.
 
@@ -151,11 +153,11 @@ WebSocket 13, cualquier ruta, sin extensiones. Mensajes binarios, con máscara, 
 
 | De | Mensaje |
 |---|---|
-| Cliente, el primero | `1` nombre · `2` código(6) nombre · `3` código(6) token(16), para volver |
+| Cliente, el primero | `1` nombre · `2` código(6) nombre · `3` código(6) token(16), para volver · `6` nombre, para jugar con cualquiera |
 | Cliente, después | `4` datos, para `input` · `5` irse |
 | Servidor | `17` slot(1) código(6) token(16) · `18` estado · `19` motivo(1), y cierra |
 
-Motivos: 1 no-room, 2 full, 3 bad-name, 4 expired, 5 busy, 6 too-many. Códigos de cierre: 1000 después de irse, 1001 el servidor se para, 1008 una regla rota, 4001 taken, 4002 rechazado, 4003 idle. El primer mensaje tiene que llegar antes de 10 segundos desde la conexión. El servidor manda un ping cada 2 segundos, y corta a quien no dice nada en 6: contesta con pong. Sin cabecera `Origin` no se comprueba el origen. Los mensajes de texto, más de 1024 bytes contando el tipo, o más de 200 tramas por segundo cierran con 1008. Cuentan los ping, los pong y los trozos de un mensaje.
+Motivos: 1 no-room, 2 full, 3 bad-name, 4 expired, 5 busy, 6 too-many, 7 not-allowed. Códigos de cierre: 1000 después de irse, 1001 el servidor se para, 1008 una regla rota, 4001 taken, 4002 rechazado, 4003 idle. El primer mensaje tiene que llegar antes de 10 segundos desde la conexión. El servidor manda un ping cada 2 segundos, y corta a quien no dice nada en 6: contesta con pong. Sin cabecera `Origin` no se comprueba el origen. Los mensajes de texto, más de 1024 bytes contando el tipo, o más de 200 tramas por segundo cierran con 1008. Cuentan los ping, los pong y los trozos de un mensaje.
 
 ## Errores
 

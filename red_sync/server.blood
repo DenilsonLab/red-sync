@@ -303,7 +303,7 @@ priv fn Net.dismiss(mut n: Net, id: u64, code: u16, now: u64) {
     n.conns[at].again = true
 }
 
-/// The first message of a page: create, join or resume.
+/// The first message of a page: create, join, resume or play with anybody.
 priv fn enter<G: Game + std.Storable>(mut n: Net, mut hub: Hub<G>, i: u64, now: u64) needs { std.sys.Random } {
     let id = n.conns[i].id(i)
     let msg = n.conns[i].inbox.msg.view_of()
@@ -324,6 +324,9 @@ priv fn enter<G: Game + std.Storable>(mut n: Net, mut hub: Hub<G>, i: u64, now: 
             let (w, before) = hub.resume(id, msg[1..1 + CODE], msg[1 + CODE..17 + CODE])?
             old = before
             w
+        } else if kind == 6 {
+            if !n.guests.may_create(who) { fail Refusal.TooMany }
+            hub.play(id, who, msg[1..msg.len])?
         } else {
             fail Refusal.NoRoom
         }

@@ -42,7 +42,7 @@ Package {
 }
 ```
 
-Run `blood pkg lock` inside `server/`, and commit `package.lock`. The repository is private: Git needs access to it. `rev` is a full commit hash; there are no tags. `ffi` and `allow_ffi` are for one call to the system, which tells the address of each connection.
+Run `blood pkg lock` inside `server/`, and commit `package.lock`. `rev` is a full commit hash; there are no tags. `ffi` and `allow_ffi` are for one call to the system, which tells the address of each connection.
 
 `server/main.blood`, complete. Only `main` can provide TLS, and it is needed without certificates too:
 
@@ -93,6 +93,8 @@ fn main() needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.
 | `online(slot, yes)` | The player is back. It can come without a `no` before it, and doesn't come after `join` |
 | `leave(slot)` | The player left, or didn't come back. A room with nobody closes, and no function is called for that |
 | `dismisses(slot)` | Optional, after every `tick`. True frees the seat, and the page gets `idle`. Count in `tick` how long nobody presses anything, and start again in `join` |
+| `allows(name)` | Optional, with no game: it is asked before anybody gets a seat. The name comes clean. False gives the page `not-allowed` |
+| `welcome_all()` | Optional, once after `fresh`, if the room opened with `play`. Nobody knows each other there: start by yourself, and don't wait for a host |
 
 ## `Config`
 
@@ -123,8 +125,8 @@ Copy `js/red-sync.js`. It works in browsers and in Node 22: `const room = connec
 - `onStatus("lost")`: it is over. No server, a 403, a broken rule, or no seat to come back to. Nothing says which: look at the browser's console.
 - `onStatus("idle")`: the game sent this player away, with `dismisses`. Show the menu again.
 - `onStatus("taken")`: the seat continues in another connection. This client keeps its token to itself, so it isn't expected.
-- `onRefused(reason)`: `no-room`, `full` (8 players), `bad-name` (1 to 12 characters, and one that can be seen), `busy` (256 rooms), `too-many` (this address has too many rooms, or tried too much: wait a minute). `expired` exists in the protocol, but this client turns it into `lost`.
-- `room.create(name)`, `room.join(code, name)`: the code has 6 letters, in any case. Call `leave()` first if there is a seat, or it stays taken for 10 seconds.
+- `onRefused(reason)`: `no-room`, `full` (8 players), `bad-name` (1 to 12 characters, and one that can be seen), `busy` (256 rooms), `too-many` (this address has too many rooms, or tried too much: wait a minute), `not-allowed` (the game refused the name, with `allows`). `expired` exists in the protocol, but this client turns it into `lost`.
+- `room.create(name)`, `room.join(code, name)`: the code has 6 letters, in any case. `room.play(name)` takes a free seat in a room for anybody, or opens one, and never enters a room made with `create`. It counts as a room created in the limits. Call `leave()` first if there is a seat, or it stays taken for 10 seconds.
 - `room.send(bytes)`: a `Uint8Array` of up to 1023 bytes. Returns false, and sends nothing, without a seat or a connection.
 - `room.leave()`: frees the seat now. It calls nothing back. Call it on `pagehide`. Reloading the page loses the seat.
 
@@ -151,11 +153,11 @@ WebSocket 13, any path, no extensions. Binary messages, masked, whose first byte
 
 | From | Message |
 |---|---|
-| Client, first | `1` name · `2` code(6) name · `3` code(6) token(16), to come back |
+| Client, first | `1` name · `2` code(6) name · `3` code(6) token(16), to come back · `6` name, to play with anybody |
 | Client, then | `4` data, for `input` · `5` leave |
 | Server | `17` slot(1) code(6) token(16) · `18` state · `19` reason(1), and it closes |
 
-Reasons: 1 no-room, 2 full, 3 bad-name, 4 expired, 5 busy, 6 too-many. Close codes: 1000 after leaving, 1001 the server stops, 1008 a broken rule, 4001 taken, 4002 refused, 4003 idle. The first message has to arrive within 10 seconds of connecting. The server sends a ping every 2 seconds, and cuts who says nothing for 6: answer with pong. Without an `Origin` header there is no origin check. Text messages, more than 1024 bytes with the kind, or more than 200 frames per second close with 1008. Pings, pongs and pieces of a message count.
+Reasons: 1 no-room, 2 full, 3 bad-name, 4 expired, 5 busy, 6 too-many, 7 not-allowed. Close codes: 1000 after leaving, 1001 the server stops, 1008 a broken rule, 4001 taken, 4002 refused, 4003 idle. The first message has to arrive within 10 seconds of connecting. The server sends a ping every 2 seconds, and cuts who says nothing for 6: answer with pong. Without an `Origin` header there is no origin check. Text messages, more than 1024 bytes with the kind, or more than 200 frames per second close with 1008. Pings, pongs and pieces of a message count.
 
 ## Errors
 

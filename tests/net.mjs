@@ -57,6 +57,20 @@ const checks = {
     await until("Ben leaves", () => String(a.state) === "0,0");
     a.room.leave();
   },
+  async "two strangers play together"() {
+    const a = player(); a.room.play("Ann");
+    await until("a room", () => a.seat);
+    const c = player(); c.room.create("Cleo");
+    await until("a room for friends", () => c.seat);
+    const b = player(); b.room.play("Ben");
+    await until("the other seat", () => b.seat);
+    assert.equal(b.seat.code, a.seat.code); assert.notEqual(c.seat.code, a.seat.code);
+    for (const p of [a, b, c]) p.room.leave();
+  },
+  async "who plays with anybody has limits too"() {
+    const all = []; for (let i = 0; i < 33; i++) { const s = await ask("127.0.9.1", [6, 65]); all.push(s.answer[0]); s.destroy(); await sleep(5); }
+    assert.deepEqual([all[31], all[32]], [17, 19]);
+  },
   async "refusals arrive"() {
     const a = player(); a.room.join("ZZZZZZ", "Ann");
     await until("no-room", () => a.log.includes("no-room"));

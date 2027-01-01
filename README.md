@@ -11,7 +11,7 @@ The server decides everything. Players only send what they press, and the server
 
 ## Your game
 
-A game is seven functions, and an optional one. This one shows everybody the last byte each player sent ([`examples/echo`](examples/echo) is the whole program):
+A game is seven functions, and three optional ones. This one shows everybody the last byte each player sent ([`examples/echo`](examples/echo) is the whole program):
 
 | Function | When |
 |---|---|
@@ -22,6 +22,8 @@ A game is seven functions, and an optional one. This one shows everybody the las
 | `tick()` | 30 times per second |
 | `write(slot, out)` | What this player sees, 15 times per second |
 | `dismisses(slot)` | Optional: true sends the player away, for example when they don't play |
+| `allows(name)` | Optional: false refuses a name |
+| `welcome_all()` | Optional: the room that just opened is for anybody, and not for who has the code |
 
 ```blood
 impl red_sync.Game for Echo { ... }
@@ -46,9 +48,9 @@ const room = connect("wss://localhost:9443", {
   onWelcome: ({ slot, code }) => {},
   onState: (bytes) => {},      // what `write` wrote
   onStatus: (status) => {},    // online, reconnecting, lost, idle
-  onRefused: (reason) => {},   // no-room, full, bad-name, busy, too-many
+  onRefused: (reason) => {},   // no-room, full, bad-name, busy, too-many, not-allowed
 });
-room.create("Ann");            // or room.join("ABCDEF", "Ann")
+room.create("Ann");            // or room.join("ABCDEF", "Ann"), or room.play("Ann") with anybody
 room.send(Uint8Array.of(7));   // what `input` receives
 ```
 

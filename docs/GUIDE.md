@@ -7,7 +7,7 @@ You are going to make *Catch the coin*: up to 8 players walk over a board and ra
 You need:
 
 - [Blood](https://github.com/anomalyco/blood/releases) 0.0.29, the version this guide was tested with, and Clang 16 or newer.
-- Git with access to this repository, which is private.
+- Git.
 - Something that serves files. Here it is Python 3.
 
 ## 1. The project
@@ -294,6 +294,7 @@ const REFUSED = {
   "bad-name": "Write a name of 1 to 12 characters.",
   "busy": "The server is full. Try again later.",
   "too-many": "Too many tries, or too many rooms. Wait a minute.",
+  "not-allowed": "Choose another name.",
 };
 
 const $ = (id) => document.getElementById(id);
