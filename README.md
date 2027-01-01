@@ -53,7 +53,7 @@ room.send(Uint8Array.of(7));   // what `input` receives
 - 8 players per room. A player who loses the connection has 10 seconds to come back to the same seat.
 - Only pages of the same host can connect, on any port. `origins` allows others.
 - Each connection can send 200 messages per second of up to 1 KiB. A slow one misses states instead of piling them up. There is no limit per IP address.
-- One thread moves all the rooms. With [caza-ranas](https://github.com/DenilsonLab/caza-ranas), 480 players in 60 rooms took 13 % of one core with TLS.
+- One thread moves all the rooms. With [red-frog](https://github.com/DenilsonLab/red-frog), 480 players in 60 rooms took 13 % of one core with TLS.
 - Rooms live in memory: they end with the server.
 
 ## Tests

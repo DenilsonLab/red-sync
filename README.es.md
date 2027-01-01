@@ -53,7 +53,7 @@ room.send(Uint8Array.of(7));   // lo que recibe `input`
 - 8 jugadores por sala. Quien pierde la conexión tiene 10 segundos para volver a su mismo sitio.
 - Solo se conectan páginas del mismo dominio, en cualquier puerto. `origins` permite otras.
 - Cada conexión puede mandar 200 mensajes por segundo de hasta 1 KiB. Una lenta se salta estados en vez de acumularlos. No hay límite por dirección IP.
-- Un solo hilo mueve todas las salas. Con [caza-ranas](https://github.com/DenilsonLab/caza-ranas), 480 jugadores en 60 salas ocuparon el 13 % de un núcleo con TLS.
+- Un solo hilo mueve todas las salas. Con [red-frog](https://github.com/DenilsonLab/red-frog), 480 jugadores en 60 salas ocuparon el 13 % de un núcleo con TLS.
 - Las salas viven en memoria: terminan con el servidor.
 
 ## Pruebas
