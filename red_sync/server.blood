@@ -18,6 +18,9 @@ pub struct Config {
     pub send_every: u64 = 2,
     /// More connections than these are closed on arrival. Each one uses a file descriptor.
     pub connections: u64 = 1000,
+    /// The address of a proxy in front, such as `127.0.0.1`. It says who each visitor is in
+    /// `X-Forwarded-For`. Without this, everybody behind it would share the limits of one address.
+    pub proxy: str = "",
 }
 
 /// Nanoseconds between two steps.
@@ -33,7 +36,8 @@ priv const SIGNAL: u64 = 0xffff_ffff_ffff_fffe
 priv const MAX_MESSAGE: u64 = 1024
 /// What one connection can read before the others get their turn.
 priv const TURN: u64 = 16_384
-/// Messages per second of one connection. A page sends one per step.
+/// Frames per second of one connection: messages, their pieces, pings and pongs. A page sends
+/// one per step.
 priv const MAX_RATE: u64 = 200
 /// Above this, a slow connection misses states instead of piling them up.
 priv const SLOW: u64 = 32_768
@@ -46,9 +50,11 @@ priv const PING_MS: u64 = 2_000
 priv const SILENCE_MS: u64 = 6_000
 priv const GOODBYE_MS: u64 = 2_000
 
-/// Close codes, for the page: `TAKEN` means the seat continues in another window.
+/// Close codes, for the page: `TAKEN` means the seat continues in another window, and `IDLE`
+/// that the game sent the player away.
 pub const CLOSE_TAKEN: u16 = 4001
 pub const CLOSE_REFUSED: u16 = 4002
+pub const CLOSE_IDLE: u16 = 4003
 pub const CLOSE_RULES: u16 = 1008
 pub const CLOSE_LEAVING: u16 = 1001
 
@@ -67,11 +73,13 @@ priv struct Conn {
     inbox: Inbox,
     tx: std.bytes.Bytes,
     place: Option<Place>,
+    /// The address that it counts for. A proxy's counts for nobody until it says for whom.
+    who: Option<u64>,
     /// When the stage has to be over.
     until: u64,
     heard: u64,
     pinged: u64,
-    /// Messages in the second that started at `second`.
+    /// Frames in the second that started at `second`.
     count: u64,
     second: u64,
     writing: bool,
@@ -81,7 +89,7 @@ priv struct Conn {
 
 priv fn Conn.fresh(gen: u32, now: u64) -> Conn {
     Conn {
-        used: false, gen, stage: .Http, inbox: Inbox.new(), tx: std.bytes.Bytes.new(), place: .None,
+        used: false, gen, stage: .Http, inbox: Inbox.new(), tx: std.bytes.Bytes.new(), place: .None, who: .None,
         until: now + ENTER_MS, heard: now, pinged: now, count: 0, second: now, writing: false, again: false,
     }
 }
@@ -92,6 +100,13 @@ priv fn Conn.message(mut c: Conn, data: [u8]) { http.ws_encode_frame_into(mut c.
 
 /// The next message, with the answers to pings already queued.
 priv fn Conn.pull(mut c: Conn) -> Took { c.inbox.take(mut c.tx, MAX_MESSAGE) }
+
+/// Answers the handshake with an HTTP error, and closes.
+priv fn Conn.refuse(mut c: Conn, status: u16, now: u64) {
+    c.tx.push_str("HTTP/1.1 $status ${http.reason(status)}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    c.stage = .Leaving
+    c.until = now + GOODBYE_MS
+}
 
 /// Says goodbye: what is queued goes out, and then the connection closes.
 priv fn Conn.leave(mut c: Conn, code: u16, now: u64) {
@@ -111,6 +126,7 @@ priv linear struct Net {
     links: Vec<Link>,
     conns: Vec<Conn>,
     free: Vec<u64>,
+    guests: Guests,
 }
 
 priv fn Link.fd(l: Link) -> i32 {
@@ -141,16 +157,24 @@ priv fn Net.drop(mut n: Net, i: u64) needs { std.sys.Net, std.sys.Poll, tls.Tls 
     let fd = n.links[i].fd()
     if fd >= 0 { let _ = try std.sys.Poll.deregister(mut n.poller, fd) }
     n.take(i).close()
+    if n.conns[i].who is .Some(who) { n.guests.depart(who) }
     let gen = n.conns[i].gen
     n.conns[i] = Conn.fresh(if gen == 0x7fff_ffff { 1 } else { gen + 1 }, 0)
     n.free.push(i)
 }
 
 /// Accepts what is waiting. Returns whether the listener can keep being watched.
-priv fn Net.accept(mut n: Net, listener: std.os.Fd, config: Config, server: Option<tls.Server>, now: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Random, tls.Tls } {
+priv fn Net.accept(mut n: Net, listener: std.os.Fd, config: Config, proxy: Option<u64>, server: Option<tls.Server>, now: u64) -> bool needs { std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Random, tls.Tls } {
     for _ in 0..64 {
         let fd = std.sys.Net.accept_nonblocking(listener) catch { e => return e.kind is .WouldBlock }
         if n.conns.len() - n.free.len() >= config.connections {
+            std.sys.Net.close_quiet(move fd)
+            continue
+        }
+        // Without an address, it is already gone.
+        let from = (std.os.peer_addr(fd) catch { _ => { std.sys.Net.close_quiet(move fd); continue } }).to_u64()
+        let who: Option<u64> = if proxy == .Some(from) { .None } else { .Some(from) }
+        if who is .Some(w) && !n.guests.arrive(w) {
             std.sys.Net.close_quiet(move fd)
             continue
         }
@@ -164,11 +188,15 @@ priv fn Net.accept(mut n: Net, listener: std.os.Fd, config: Config, server: Opti
                 let secret = std.sys.Random.bytes(32) catch { _ => Vec.new<u8>() }
                 if secret.len() != 32 {
                     std.sys.Net.close_quiet(move fd)
+                    if who is .Some(w) { n.guests.depart(w) }
                     continue
                 }
                 let seed: [u8; 32] = [0; 32]
                 for k in 0..32u64 { seed[k] = secret[k] }
-                let hs = tls.io.Handshake.server(s, move fd, seed, now, ENTER_MS) catch { _ => continue }
+                let hs = tls.io.Handshake.server(s, move fd, seed, now, ENTER_MS) catch { _ => {
+                    if who is .Some(w) { n.guests.depart(w) }
+                    continue
+                } }
                 .Shaking { hs }
             },
             .None => .Open { duplex: http.Duplex.from_fd(http.ConnId { slot: 0, gen: 1 }, move fd, std.bytes.Bytes.new()) },
@@ -177,6 +205,7 @@ priv fn Net.accept(mut n: Net, listener: std.os.Fd, config: Config, server: Opti
         let gen = n.conns[i].gen
         n.conns[i] = Conn.fresh(gen, now)
         n.conns[i].used = true
+        n.conns[i].who = who
         let raw = link.fd()
         n.put(i, move link)
         let ok = (try std.sys.Poll.register(mut n.poller, raw, token(n.conns[i].id(i)), std.sys.Interest.of(.Readable))).is_ok()
@@ -265,33 +294,41 @@ priv fn Net.send(mut n: Net, i: u64) -> bool needs { std.sys.Net, std.sys.Poll, 
     wants || !(n.conns[i].stage is .Leaving)
 }
 
+/// Closes the connection `id`, which has no seat any more.
+priv fn Net.dismiss(mut n: Net, id: u64, code: u16, now: u64) {
+    let at = id & 0xffff_ffff
+    if at >= n.conns.len() || !n.conns[at].used || n.conns[at].id(at) != id { return }
+    n.conns[at].place = .None
+    n.conns[at].leave(code, now)
+    n.conns[at].again = true
+}
+
 /// The first message of a page: create, join or resume.
 priv fn enter<G: Game + std.Storable>(mut n: Net, mut hub: Hub<G>, i: u64, now: u64) needs { std.sys.Random } {
     let id = n.conns[i].id(i)
     let msg = n.conns[i].inbox.msg.view_of()
     let kind: u8 = if msg.len > 0 { msg[0] } else { 0 }
     let old: Option<u64> = .None
+    let who = n.conns[i].who ?? 0
     let result: Result<Welcome, Refusal> = try {
         if kind == 1 {
-            hub.create(id, msg[1..msg.len])?
-        } else if kind == 2 && msg.len >= 5 {
-            hub.join(id, msg[1..5], msg[5..msg.len])?
-        } else if kind == 3 && msg.len == 21 {
-            let (w, before) = hub.resume(id, msg[1..5], msg[5..21])?
+            if !n.guests.may_create(who) { fail Refusal.TooMany }
+            hub.create(id, who, msg[1..msg.len])?
+        } else if kind == 2 && msg.len >= 1 + CODE {
+            if !n.guests.may_guess(who) { fail Refusal.TooMany }
+            hub.join(id, msg[1..1 + CODE], msg[1 + CODE..msg.len]) catch { e => {
+                if e is .NoRoom { n.guests.missed(who) }
+                fail e
+            } }
+        } else if kind == 3 && msg.len == 17 + CODE {
+            let (w, before) = hub.resume(id, msg[1..1 + CODE], msg[1 + CODE..17 + CODE])?
             old = before
             w
         } else {
             fail Refusal.NoRoom
         }
     }
-    if old is .Some(before) {
-        let at = before & 0xffff_ffff
-        if at < n.conns.len() && n.conns[at].used && n.conns[at].id(at) == before {
-            n.conns[at].place = .None
-            n.conns[at].leave(CLOSE_TAKEN, now)
-            n.conns[at].again = true
-        }
-    }
+    if old is .Some(before) { n.dismiss(before, CLOSE_TAKEN, now) }
     match result {
         .Ok(w) => {
             let out = std.bytes.Bytes.new()
@@ -316,12 +353,15 @@ priv fn obey<G: Game + std.Storable>(mut n: Net, mut hub: Hub<G>, i: u64, origin
         match upgrade(n.conns[i].inbox.rx.view_of(), origins) {
             .More => return n.conns[i].inbox.rx.len() < 16_384,
             .Refused { status } => {
-                n.conns[i].tx.push_str("HTTP/1.1 $status ${http.reason(status)}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                n.conns[i].stage = .Leaving
-                n.conns[i].until = now + GOODBYE_MS
+                n.conns[i].refuse(status, now)
                 return true
             },
-            .Accepted { reply, used } => {
+            .Accepted { reply, used, from } => {
+                if n.conns[i].who is .None {
+                    let who = address(from) catch { _ => { n.conns[i].refuse(400, now); return true } }
+                    if !n.guests.arrive(who) { n.conns[i].refuse(429, now); return true }
+                    n.conns[i].who = .Some(who)
+                }
                 n.conns[i].tx.push_str(reply)
                 n.conns[i].inbox.rx.consume(used)
                 n.conns[i].stage = .Fresh
@@ -335,18 +375,19 @@ priv fn obey<G: Game + std.Storable>(mut n: Net, mut hub: Hub<G>, i: u64, origin
         }
         let took = n.conns[i].pull()
         if n.conns[i].tx.len() > MAX_QUEUE { return false }
+        if now - n.conns[i].second >= 1000 {
+            n.conns[i].second = now
+            n.conns[i].count = 0
+        }
+        n.conns[i].count += n.conns[i].inbox.frames
+        n.conns[i].inbox.frames = 0
+        if n.conns[i].count > MAX_RATE { n.conns[i].leave(CLOSE_RULES, now); continue }
         match took {
             .Waiting => return true,
             .Closed => return false,
             .Broken => { n.conns[i].leave(CLOSE_RULES, now); continue },
             .Message => (),
         }
-        if now - n.conns[i].second >= 1000 {
-            n.conns[i].second = now
-            n.conns[i].count = 0
-        }
-        n.conns[i].count += 1
-        if n.conns[i].count > MAX_RATE { n.conns[i].leave(CLOSE_RULES, now); continue }
         if n.conns[i].stage is .Fresh { enter(mut n, mut hub, i, now); continue }
         let .Some(place) = n.conns[i].place else { return false }
         let msg = n.conns[i].inbox.msg.view_of()
@@ -413,8 +454,10 @@ priv fn close_tls(move server: Option<tls.Server>) needs { tls.Tls } {
     match move server { .Some(s) => tls.Tls.close_server(move s), .None => () }
 }
 
-/// Runs the rooms of game `G` until the process is asked to stop.
-pub fn serve<G: Game + std.Storable>(move config: Config) needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.Signals, std.sys.Stdio, tls.Tls } fails { std.sys.IoError, tls.Error, tls.ServerConfigError } {
+/// Runs the rooms of game `G` until the process is asked to stop. `std.os.Libc` only tells the
+/// address of each connection.
+pub fn serve<G: Game + std.Storable>(move config: Config) needs { std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.Signals, std.sys.Stdio, tls.Tls } fails { std.sys.IoError, tls.Error, tls.ServerConfigError, std.Malformed } {
+    let proxy: Option<u64> = if config.proxy.is_empty() { .None } else { .Some(address(config.proxy)?) }
     let server = open_tls(config)?
     defer close_tls(move server)
     let signals = std.sys.Signals.open([.Term, .Int])?
@@ -423,7 +466,7 @@ pub fn serve<G: Game + std.Storable>(move config: Config) needs { std.sys.Net, s
     let listener = std.sys.Net.listen(addr, std.sys.ListenOptions { backlog: 512 })?
     defer std.sys.Net.close_quiet(move listener)
     std.sys.Net.set_nonblocking(listener, true)?
-    let n = Net { poller: std.sys.Poll.open()?, links: Vec.new_linear<Link>(), conns: [], free: [] }
+    let n = Net { poller: std.sys.Poll.open()?, links: Vec.new_linear<Link>(), conns: [], free: [], guests: Guests.new(config.limits.per_address) }
     defer n.close()
     std.sys.Poll.register_fd(mut n.poller, listener.borrow(), token(LISTENER), std.sys.Interest.of(.Readable))?
     if std.sys.Signals.poll_fd(signals) is .Some(fd) {
@@ -448,7 +491,7 @@ pub fn serve<G: Game + std.Storable>(move config: Config) needs { std.sys.Net, s
         for e in events {
             if e.token.raw == SIGNAL { return }
             if e.token.raw == LISTENER {
-                if !n.accept(listener, config, server, now) {
+                if !n.accept(listener, config, proxy, server, now) {
                     // Probably no descriptors left. Try again on the next step, without spinning.
                     std.sys.Poll.deregister_fd(mut n.poller, listener.borrow())?
                     listening = false
@@ -469,7 +512,9 @@ pub fn serve<G: Game + std.Storable>(move config: Config) needs { std.sys.Net, s
         // After a long pause, such as a suspended computer, the lost steps are skipped.
         next = std.num.max(next + step, std.sys.Clock.now() - std.num.min(step * 5, std.sys.Clock.now()))
         steps += 1
+        n.guests.refresh(now)
         hub.tick(now)
+        for id in hub.take_dismissed() { n.dismiss(id, CLOSE_IDLE, now) }
         round(mut n, mut hub, config.sends(steps), now)
         if !listening {
             std.sys.Poll.register_fd(mut n.poller, listener.borrow(), token(LISTENER), std.sys.Interest.of(.Readable))?
@@ -485,7 +530,7 @@ priv fn Net.close(move n: Net) needs { std.sys.Net, std.sys.Poll, tls.Tls } {
             let _ = n.send(i)
         }
     }
-    let Net { poller, links, conns: _, free: _ } = move n
+    let Net { poller, links, conns: _, free: _, guests: _ } = move n
     links.drain_with({ move l => l.close() })
     let _ = try std.sys.Poll.close(mut poller)
 }

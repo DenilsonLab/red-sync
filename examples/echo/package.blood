@@ -3,6 +3,8 @@ Package {
     name: "echo"
     entry: "echo.main"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    // red_sync asks for the address of each connection.
+    ffi: Ffi {}
     deps: [
         Dep { name: "red_sync", source: .Path { path: "../../red_sync" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "tls", source: .Blood, caps: [.Fs] }

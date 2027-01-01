@@ -25,7 +25,7 @@ priv fn inbox(parts: [Vec<u8>]) -> Inbox {
 }
 
 test "the sample handshake of RFC 6455 is accepted" {
-    let .Accepted { reply, used } = ask(GOOD) else { assert false; return }
+    let .Accepted { reply, used, .. } = ask(GOOD) else { assert false; return }
     assert reply.contains("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n")
     assert reply.starts_with("HTTP/1.1 101 ") && reply.ends_with("\r\n\r\n")
     assert used == 42 + GOOD.len() + 2
@@ -106,4 +106,23 @@ test "no bytes at all can break the reader" (seed: u64, mut t: std.Tape) {
         if !(i.take(mut out, 100) is .Message) { break }
     }
     let _ = upgrade(i.rx.view_of(), [])
+}
+
+test "every frame counts, and not only whole messages" {
+    let out = std.bytes.Bytes.new()
+    let i = inbox([frame(true, 9, []), frame(true, 10, []), frame(false, 2, [1]), frame(false, 0, []), frame(true, 0, [2])])
+    assert i.take(mut out, 100) is .Message
+    assert i.frames == 5
+}
+
+priv fn proxied(lines: str) -> str {
+    match ask("$GOOD$lines") { .Accepted { from, .. } => from, _ => "?" }
+}
+
+test "the address that a proxy adds is the last one" {
+    assert proxied("") == ""
+    assert proxied("X-Forwarded-For: 10.0.0.1\r\n") == "10.0.0.1"
+    // What comes before was written by the visitor.
+    assert proxied("X-Forwarded-For: 6.6.6.6, 10.0.0.1\r\n") == "10.0.0.1"
+    assert proxied("x-forwarded-for: 6.6.6.6\r\nCookie: a\r\nX-Forwarded-For:10.0.0.1 \r\n") == "10.0.0.1"
 }

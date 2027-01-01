@@ -18,6 +18,9 @@ pub trait Game {
     fn input(mut g: Self, slot: u64, data: [u8])
     /// One step of time.
     fn tick(mut g: Self)
+    /// Whether `slot` has to go, for instance after minutes without playing. Asked after each
+    /// step. `leave` comes next, and the page gets "idle".
+    fn dismisses(_g: Self, _slot: u64) -> bool { false }
     /// What `slot` must know now, added to `out`.
     fn write(g: Self, slot: u64, mut out: std.bytes.Bytes)
 }
