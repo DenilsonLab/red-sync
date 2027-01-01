@@ -70,6 +70,18 @@ test "names lose what can't be seen" {
     assert (clean_name(std.bytes.of_str("twelve chars")) ?? "") == "twelve chars"
 }
 
+test "a name needs something that can be seen" {
+    for raw in ["\u{200B}\u{200B}", "\u{200D}", "\u{FE0F}", "\u{3164}", "\u{2800}", "\u{A0}\u{3000}", "\u{202E}", "\u{E0041}"] {
+        assert (try clean_name(std.bytes.of_str(raw))).err() == .Some(.BadName)
+    }
+    // What changes the direction of the text, or hides in it, is left out.
+    assert (clean_name(std.bytes.of_str("A\u{200B}n\u{202E}n")) ?? "") == "Ann"
+    // Joined emoji and letters need their joiners.
+    for raw in ["👩\u{200D}🚀", "❤\u{FE0F}", "می\u{200C}خواهم", "José", "花子"] {
+        assert (clean_name(std.bytes.of_str(raw)) ?? "") == raw
+    }
+}
+
 test "a cut connection can come back within ten seconds" {
     provide { std.sys.Random.Live } {
         let h = hub()

@@ -1,0 +1,13 @@
+namespace red_sync
+
+test "the usual pace is 30 steps and 15 states per second" {
+    let c = Config {}
+    assert c.step_ns() == 33_333_333
+    assert !c.sends(1) && c.sends(2) && !c.sends(3)
+}
+
+test "a pace of zero counts as one" {
+    let c = Config { rate: 0, send_every: 0 }
+    assert c.step_ns() == 1_000_000_000
+    assert c.sends(1) && c.sends(2)
+}

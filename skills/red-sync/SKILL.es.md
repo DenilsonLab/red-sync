@@ -101,7 +101,7 @@ fn main() needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.
 | `cert`, `key` | vacío | El contenido de los PEM, no las rutas. Vacío: `ws://`. Se leen una vez, al arrancar |
 | `origins` | vacío | Otros orígenes cuyas páginas pueden conectarse, tal como los manda el navegador: `https://example.com`, sin `/` al final |
 | `limits` | `Limits { rooms: 256, seats: 8, grace_ms: 10_000 }` | Más `seats` necesitan espacio en el juego. El cliente de JS se rinde a los 10 segundos, diga lo que diga `grace_ms` |
-| `rate`, `send_every` | 30, 2 | Ticks por segundo, y ticks por estado. 0 es un trap |
+| `rate`, `send_every` | 30, 2 | Ticks por segundo, y ticks por estado. 0 cuenta como 1 |
 | `connections` | 1000 | Las que pasen de ahí se cierran al llegar. Cada una es un descriptor de archivo: mira `ulimit -n` |
 
 ## La página
@@ -113,7 +113,7 @@ Copia `js/red-sync.js`. Funciona en navegadores y en Node 22: `const room = conn
 - `onStatus("online")`: justo después de cada `onWelcome`. `"reconnecting"`: se cortó la conexión, y está intentando volver.
 - `onStatus("lost")`: se acabó. No hay servidor, un 403, una regla rota, o ningún sitio al que volver. Nada dice cuál: mira la consola del navegador.
 - `onStatus("taken")`: el sitio sigue en otra conexión. Este cliente no comparte su token, así que no se espera.
-- `onRefused(reason)`: `no-room`, `full` (8 jugadores), `bad-name` (de 1 a 12 caracteres), `busy` (256 salas). `expired` existe en el protocolo, pero este cliente lo convierte en `lost`.
+- `onRefused(reason)`: `no-room`, `full` (8 jugadores), `bad-name` (de 1 a 12 caracteres, y alguno que se vea), `busy` (256 salas). `expired` existe en el protocolo, pero este cliente lo convierte en `lost`.
 - `room.create(name)`, `room.join(code, name)`: el código tiene 4 letras, mayúsculas o minúsculas. Si ya hay un sitio, llama antes a `leave()`, o seguirá ocupado 10 segundos.
 - `room.send(bytes)`: un `Uint8Array` de hasta 1023 bytes. Devuelve false, y no manda nada, sin sitio o sin conexión.
 - `room.leave()`: deja el sitio ya. No llama a nada. Úsalo en `pagehide`. Al recargar la página se pierde el sitio.
@@ -126,7 +126,7 @@ Copia `js/red-sync.js`. Funciona en navegadores y en Node 22: `const room = conn
 - Pon un límite a todo lo que crece: puntos, `Vec`, posiciones. Comprueba antes de restar: `if x > 0 { x -= 1 }`.
 - Nunca te creas una posición o una puntuación de una página. Acepta solo lo que se pulsa.
 - En `write`, deja fuera lo que este `slot` no debe saber. Esconderlo en la página no esconde nada.
-- Los nombres los escriben desconocidos, pueden repetirse, y pueden llevar `<b>` o Unicode invisible. Enséñalos con `textContent`.
+- Los nombres los escriben desconocidos, pueden repetirse, y pueden llevar `<b>`. red-sync quita los caracteres que no se ven. Enséñalos con `textContent`.
 - No bloquees ni hagas bucles largos: un solo hilo mueve todas las salas.
 
 ## Pruebas

@@ -44,8 +44,8 @@ import { connect } from "./red-sync.js";
 const room = connect("wss://localhost:9443", {
   onWelcome: ({ slot, code }) => {},
   onState: (bytes) => {},      // what `write` wrote
-  onStatus: (status) => {},    // online, reconnecting, lost, taken
-  onRefused: (reason) => {},   // no-room, full, bad-name, expired, busy
+  onStatus: (status) => {},    // online, reconnecting, lost
+  onRefused: (reason) => {},   // no-room, full, bad-name, busy
 });
 room.create("Ann");            // or room.join("ABCD", "Ann")
 room.send(Uint8Array.of(7));   // what `input` receives

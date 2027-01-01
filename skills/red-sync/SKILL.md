@@ -101,7 +101,7 @@ fn main() needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.
 | `cert`, `key` | empty | The PEM contents, not paths. Empty: `ws://`. Read once, at the start |
 | `origins` | empty | Other origins whose pages can connect, exactly as the browser sends them: `https://example.com`, without a final `/` |
 | `limits` | `Limits { rooms: 256, seats: 8, grace_ms: 10_000 }` | More `seats` need room for them in the game. The JS client gives up after 10 seconds, whatever `grace_ms` says |
-| `rate`, `send_every` | 30, 2 | Ticks per second, and ticks per state. 0 is a trap |
+| `rate`, `send_every` | 30, 2 | Ticks per second, and ticks per state. 0 counts as 1 |
 | `connections` | 1000 | More are closed on arrival. Each one is a file descriptor: check `ulimit -n` |
 
 ## The page
@@ -113,7 +113,7 @@ Copy `js/red-sync.js`. It works in browsers and in Node 22: `const room = connec
 - `onStatus("online")`: right after each `onWelcome`. `"reconnecting"`: the connection was cut, and it is trying to come back.
 - `onStatus("lost")`: it is over. No server, a 403, a broken rule, or no seat to come back to. Nothing says which: look at the browser's console.
 - `onStatus("taken")`: the seat continues in another connection. This client keeps its token to itself, so it isn't expected.
-- `onRefused(reason)`: `no-room`, `full` (8 players), `bad-name` (1 to 12 characters), `busy` (256 rooms). `expired` exists in the protocol, but this client turns it into `lost`.
+- `onRefused(reason)`: `no-room`, `full` (8 players), `bad-name` (1 to 12 characters, and one that can be seen), `busy` (256 rooms). `expired` exists in the protocol, but this client turns it into `lost`.
 - `room.create(name)`, `room.join(code, name)`: the code has 4 letters, in any case. Call `leave()` first if there is a seat, or it stays taken for 10 seconds.
 - `room.send(bytes)`: a `Uint8Array` of up to 1023 bytes. Returns false, and sends nothing, without a seat or a connection.
 - `room.leave()`: frees the seat now. It calls nothing back. Call it on `pagehide`. Reloading the page loses the seat.
@@ -126,7 +126,7 @@ Copy `js/red-sync.js`. It works in browsers and in Node 22: `const room = connec
 - Put a limit on everything that grows: points, `Vec`s, positions. Check before you subtract: `if x > 0 { x -= 1 }`.
 - Never believe a position or a score from a page. Accept only what is pressed.
 - In `write`, leave out what this `slot` must not know. Hiding it in the page hides nothing.
-- Names are written by strangers, can be repeated, and can hold `<b>` or invisible Unicode. Show them with `textContent`.
+- Names are written by strangers, can be repeated, and can hold `<b>`. red-sync takes out the characters that don't show. Show them with `textContent`.
 - Don't block or loop for long: one thread moves all the rooms.
 
 ## Tests

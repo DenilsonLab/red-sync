@@ -13,8 +13,9 @@ const GIVE_UP_MS = 10_000, SILENCE_MS = 5_000, TRY_MS = 4_000;
 /**
  * `onWelcome({ slot, code, again })`: there is a seat, new or recovered (`again`).
  * `onState(bytes)`: what the game wrote for this player.
- * `onStatus("online" | "reconnecting" | "lost" | "taken")`: "lost" means that the seat is gone.
- * `onRefused("no-room" | "full" | "bad-name" | "expired" | "busy")`
+ * `onStatus("online" | "reconnecting" | "lost")`: "lost" means that the seat is gone. "taken" would
+ * mean that it continues in another connection, but only this one knows its token.
+ * `onRefused("no-room" | "full" | "bad-name" | "busy")`: an expired seat is "lost".
  */
 export function connect(url, on) {
   let ws = null, seat = null, cutAt = 0, retry = 0, watch = 0, heard = 0, closed = false;

@@ -12,13 +12,19 @@ pub struct Config {
     /// Origins of other hosts whose pages can connect, such as `https://example.com`.
     pub origins: Vec<str> = [],
     pub limits: Limits = Limits {},
-    /// Steps of the game per second.
+    /// Steps of the game per second. 0 counts as 1.
     pub rate: u64 = 30,
-    /// The state goes out once every this many steps.
+    /// The state goes out once every this many steps. 0 counts as 1.
     pub send_every: u64 = 2,
     /// More connections than these are closed on arrival. Each one uses a file descriptor.
     pub connections: u64 = 1000,
 }
+
+/// Nanoseconds between two steps.
+fn Config.step_ns(c: Config) -> u64 { 1_000_000_000 / std.num.max(c.rate, 1) }
+
+/// Whether the state goes out on this step.
+fn Config.sends(c: Config, step: u64) -> bool { step % std.num.max(c.send_every, 1) == 0 }
 
 priv const LISTENER: u64 = 0xffff_ffff_ffff_ffff
 priv const SIGNAL: u64 = 0xffff_ffff_ffff_fffe
@@ -426,7 +432,7 @@ pub fn serve<G: Game + std.Storable>(move config: Config) needs { std.sys.Net, s
     std.sys.Stdio.eprintln("red-sync: port ${std.sys.Net.local_port(listener)?}, ${if config.cert.is_empty() { "ws" } else { "wss" }}")
 
     let hub = Hub.new<G>(config.limits)
-    let step = 1_000_000_000 / config.rate
+    let step = config.step_ns()
     let next = std.sys.Clock.now() + step
     let steps: u64 = 0
     let listening = true
@@ -464,7 +470,7 @@ pub fn serve<G: Game + std.Storable>(move config: Config) needs { std.sys.Net, s
         next = std.num.max(next + step, std.sys.Clock.now() - std.num.min(step * 5, std.sys.Clock.now()))
         steps += 1
         hub.tick(now)
-        round(mut n, mut hub, steps % config.send_every == 0, now)
+        round(mut n, mut hub, config.sends(steps), now)
         if !listening {
             std.sys.Poll.register_fd(mut n.poller, listener.borrow(), token(LISTENER), std.sys.Interest.of(.Readable))?
             listening = true
