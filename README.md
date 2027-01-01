@@ -1,8 +1,13 @@
 # red-sync
 
+**English** · [Español](README.es.md)
+
 Rooms and real-time state for multiplayer games, written in [Blood](https://blood-lang.org). You write the rules of your game. red-sync does the rest: rooms with a code, players, WebSocket with or without TLS, and coming back after a cut.
 
 The server decides everything. Players only send what they press, and the server sends each of them what they see.
+
+- [Guide](docs/GUIDE.md): make a small game step by step, and play it in two browsers.
+- [Skill](skills/red-sync/SKILL.md) for AI agents: copy `skills/red-sync` to the `.claude/skills` folder of your game.
 
 ## Your game
 
