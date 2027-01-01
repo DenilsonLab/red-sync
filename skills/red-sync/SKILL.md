@@ -33,15 +33,16 @@ Package {
     name: "mygame"
     entry: "mygame.main"
     caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    ffi: Ffi {}
     deps: [
-        Dep { name: "red_sync", source: .Git { url: "https://github.com/DenilsonLab/red-sync", rev: "723dbe976b723e1cb0c2d397b9b7ce8b59668d51", path: "red_sync" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "red_sync", source: .Git { url: "https://github.com/DenilsonLab/red-sync", rev: "db17846805b58287a815c6ff7e1d9c3f36a5f050", path: "red_sync" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true }
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
         Dep { name: "tls.awslc", source: .Blood, caps: [.Fs, .Random], allow_ffi: true }
     ]
 }
 ```
 
-Run `blood pkg lock` inside `server/`, and commit `package.lock`. The repository is private: Git needs access to it. `rev` is a full commit hash; there are no tags.
+Run `blood pkg lock` inside `server/`, and commit `package.lock`. The repository is private: Git needs access to it. `rev` is a full commit hash; there are no tags. `ffi` and `allow_ffi` are for one call to the system, which tells the address of each connection.
 
 `server/main.blood`, complete. Only `main` can provide TLS, and it is needed without certificates too:
 
@@ -70,8 +71,8 @@ impl red_sync.Game for Clicks {
     }
 }
 
-fn main() needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError, tls.Error, tls.ServerConfigError } {
-    provide { tls.awslc.Sys, tls.awslc.Live } {
+fn main() needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError, tls.Error, tls.ServerConfigError, std.Malformed } {
+    provide { tls.awslc.Sys, tls.awslc.Live, std.os.Libc } {
         red_sync.serve<Clicks>(red_sync.Config { port: 9443 })?
     }
 }
@@ -91,6 +92,7 @@ fn main() needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.
 | `online(slot, no)` | The connection was cut. The seat stays for 10 seconds: release what was pressed |
 | `online(slot, yes)` | The player is back. It can come without a `no` before it, and doesn't come after `join` |
 | `leave(slot)` | The player left, or didn't come back. A room with nobody closes, and no function is called for that |
+| `dismisses(slot)` | Optional, after every `tick`. True frees the seat, and the page gets `idle`. Count in `tick` how long nobody presses anything, and start again in `join` |
 
 ## `Config`
 
@@ -100,9 +102,16 @@ fn main() needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.
 | `public` | false | `false`: only 127.0.0.1. `true`: every IPv4 interface |
 | `cert`, `key` | empty | The PEM contents, not paths. Empty: `ws://`. Read once, at the start |
 | `origins` | empty | Other origins whose pages can connect, exactly as the browser sends them: `https://example.com`, without a final `/` |
-| `limits` | `Limits { rooms: 256, seats: 8, grace_ms: 10_000 }` | More `seats` need room for them in the game. The JS client gives up after 10 seconds, whatever `grace_ms` says |
+| `limits` | `Limits { rooms: 256, seats: 8, grace_ms: 10_000, per_address: 32 }` | More `seats` need room for them in the game. The JS client gives up after 10 seconds, whatever `grace_ms` says. `per_address`: see below |
 | `rate`, `send_every` | 30, 2 | Ticks per second, and ticks per state. 0 counts as 1 |
 | `connections` | 1000 | More are closed on arrival. Each one is a file descriptor: check `ulimit -n` |
+| `proxy` | empty | The IPv4 address of a proxy in front, as text: `127.0.0.1`. It has to send `X-Forwarded-For`, and red-sync takes the last address in it. Without the header, 400. Others who send it are ignored |
+
+## Limits per address
+
+`limits.per_address` is N connections at once. It also allows N / 4 rooms open, and per minute N rooms created and N wrong codes. Over the connections, the connection closes on arrival, or gets a 429 behind a proxy. Over the rest, `too-many`. 0 takes all these limits out: use it for load tests, which come from one address.
+
+People who share an address share its limits: a school, an office, some phone networks. If that is your public, raise N. An IPv6 visitor, who only comes through a proxy, counts by the first half of the address.
 
 ## The page
 
@@ -112,9 +121,10 @@ Copy `js/red-sync.js`. It works in browsers and in Node 22: `const room = connec
 - `onState(bytes)`: a `Uint8Array` with what `write` wrote.
 - `onStatus("online")`: right after each `onWelcome`. `"reconnecting"`: the connection was cut, and it is trying to come back.
 - `onStatus("lost")`: it is over. No server, a 403, a broken rule, or no seat to come back to. Nothing says which: look at the browser's console.
+- `onStatus("idle")`: the game sent this player away, with `dismisses`. Show the menu again.
 - `onStatus("taken")`: the seat continues in another connection. This client keeps its token to itself, so it isn't expected.
-- `onRefused(reason)`: `no-room`, `full` (8 players), `bad-name` (1 to 12 characters, and one that can be seen), `busy` (256 rooms). `expired` exists in the protocol, but this client turns it into `lost`.
-- `room.create(name)`, `room.join(code, name)`: the code has 4 letters, in any case. Call `leave()` first if there is a seat, or it stays taken for 10 seconds.
+- `onRefused(reason)`: `no-room`, `full` (8 players), `bad-name` (1 to 12 characters, and one that can be seen), `busy` (256 rooms), `too-many` (this address has too many rooms, or tried too much: wait a minute). `expired` exists in the protocol, but this client turns it into `lost`.
+- `room.create(name)`, `room.join(code, name)`: the code has 6 letters, in any case. Call `leave()` first if there is a seat, or it stays taken for 10 seconds.
 - `room.send(bytes)`: a `Uint8Array` of up to 1023 bytes. Returns false, and sends nothing, without a seat or a connection.
 - `room.leave()`: frees the seat now. It calls nothing back. Call it on `pagehide`. Reloading the page loses the seat.
 
@@ -126,7 +136,7 @@ Copy `js/red-sync.js`. It works in browsers and in Node 22: `const room = connec
 - Put a limit on everything that grows: points, `Vec`s, positions. Check before you subtract: `if x > 0 { x -= 1 }`.
 - Never believe a position or a score from a page. Accept only what is pressed.
 - In `write`, leave out what this `slot` must not know. Hiding it in the page hides nothing.
-- Names are written by strangers, can be repeated, and can hold `<b>`. red-sync takes out the characters that don't show. Show them with `textContent`.
+- Names are written by strangers and can hold `<b>`. red-sync takes out the characters that don't show, and numbers the ones that are repeated in a room: `Ann`, `Ann 2`. Show them with `textContent`.
 - Don't block or loop for long: one thread moves all the rooms.
 
 ## Tests
@@ -141,11 +151,11 @@ WebSocket 13, any path, no extensions. Binary messages, masked, whose first byte
 
 | From | Message |
 |---|---|
-| Client, first | `1` name · `2` code(4) name · `3` code(4) token(16), to come back |
+| Client, first | `1` name · `2` code(6) name · `3` code(6) token(16), to come back |
 | Client, then | `4` data, for `input` · `5` leave |
-| Server | `17` slot(1) code(4) token(16) · `18` state · `19` reason(1), and it closes |
+| Server | `17` slot(1) code(6) token(16) · `18` state · `19` reason(1), and it closes |
 
-Reasons: 1 no-room, 2 full, 3 bad-name, 4 expired, 5 busy. Close codes: 1000 after leaving, 1001 the server stops, 1008 a broken rule, 4001 taken, 4002 refused. The first message has to arrive within 10 seconds of connecting. The server sends a ping every 2 seconds, and cuts who says nothing for 6: answer with pong. Without an `Origin` header there is no origin check. Text messages, more than 1024 bytes with the kind, or more than 200 messages per second close with 1008.
+Reasons: 1 no-room, 2 full, 3 bad-name, 4 expired, 5 busy, 6 too-many. Close codes: 1000 after leaving, 1001 the server stops, 1008 a broken rule, 4001 taken, 4002 refused, 4003 idle. The first message has to arrive within 10 seconds of connecting. The server sends a ping every 2 seconds, and cuts who says nothing for 6: answer with pong. Without an `Origin` header there is no origin check. Text messages, more than 1024 bytes with the kind, or more than 200 frames per second close with 1008. Pings, pongs and pieces of a message count.
 
 ## Errors
 
@@ -153,14 +163,17 @@ Reasons: 1 no-room, 2 full, 3 bad-name, 4 expired, 5 busy. Close codes: 1000 aft
 |---|---|
 | `authority approval required`, `needs blood pkg lock` | A `Dep`, a `Grant` or the lock is missing. Copy the lines that it prints, and run `blood pkg lock` inside `server/` |
 | `does not resolve to a workspace member` | A `.Path` dependency outside this workspace. Use `.Git` |
-| `this call needs tls.Tls` | `serve` is outside `provide { tls.awslc.Sys, tls.awslc.Live }` |
+| `needs std.os.Libc`, `package does not declare capability .Ffi` | `ffi: Ffi {}` in your `package.blood`, `allow_ffi: true` in the `Dep`, or `std.os.Libc` in `provide` is missing |
+| `this call needs tls.Tls` | `serve` is outside `provide { ... }` |
 | `blood failure: tls.ServerConfigError` | The key isn't the certificate's, or the certificate is `CA:TRUE`, as `openssl req -x509` makes it. Add `-addext basicConstraints=critical,CA:FALSE` |
+| `blood failure: std.Malformed` | `proxy` isn't an address |
 | `blood failure: std.sys.IoError` | The port is in use, or a file can't be read |
 | `blood trap: ...`, exit 101 | A mistake in the game. The line is in the message |
 | `lost` at once, 403 | The page's host isn't the server's: `127.0.0.1` isn't `localhost`, and `file://` has no host. Or a proxy doesn't pass `Host` |
 | `lost` at once, no 403 | No server there, `ws://` against `wss://`, or a certificate that the browser doesn't trust |
+| `lost` at once, 400 or 429 | Behind a proxy: it doesn't send `X-Forwarded-For`, or this visitor has too many connections. 429 for everybody: `proxy` isn't set |
 | `lost` while playing | More than 200 messages per second, or one too long. Send only changes |
 
 ## Limits
 
-Rooms live in the memory of one process, and end with it. There are no accounts, public rooms, chat, spectators, or limits per IP address. State goes out whole, without compression: keep it small.
+Rooms live in the memory of one process, and end with it. There are no accounts, public rooms, chat or spectators. The limits per address stop one computer, and not thousands: for that, put a service such as Cloudflare in front. State goes out whole, without compression: keep it small.

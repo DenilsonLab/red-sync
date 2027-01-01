@@ -11,7 +11,7 @@ El servidor lo decide todo. Los jugadores solo mandan lo que pulsan, y el servid
 
 ## Tu juego
 
-Un juego son siete funciones. Este enseña a todos el último byte que mandó cada jugador ([`examples/echo`](examples/echo) es el programa entero):
+Un juego son siete funciones, y una opcional. Este enseña a todos el último byte que mandó cada jugador ([`examples/echo`](examples/echo) es el programa entero):
 
 | Función | Cuándo |
 |---|---|
@@ -21,6 +21,7 @@ Un juego son siete funciones. Este enseña a todos el último byte que mandó ca
 | `input(slot, data)` | Un mensaje de un jugador. Puede ser cualquier cosa: compruébalo |
 | `tick()` | 30 veces por segundo |
 | `write(slot, out)` | Lo que ve este jugador, 15 veces por segundo |
+| `dismisses(slot)` | Opcional: true echa al jugador, por ejemplo cuando no juega |
 
 ```blood
 impl red_sync.Game for Echo { ... }
@@ -28,10 +29,10 @@ impl red_sync.Game for Echo { ... }
 red_sync.serve<Echo>(red_sync.Config { port: 9443, cert: move cert, key: move key })?
 ```
 
-Añádelo a tu `package.blood`, y ejecuta `blood pkg lock` para ver los permisos que necesita tu `workspace.blood`:
+Añádelo a tu `package.blood`, y ejecuta `blood pkg lock` para ver los permisos que necesita tu `workspace.blood`. `allow_ffi` es para una llamada al sistema, la que dice la dirección de cada conexión:
 
 ```blood
-Dep { name: "red_sync", source: .Git { url: "https://github.com/DenilsonLab/red-sync", rev: "723dbe976b723e1cb0c2d397b9b7ce8b59668d51", path: "red_sync" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+Dep { name: "red_sync", source: .Git { url: "https://github.com/DenilsonLab/red-sync", rev: "db17846805b58287a815c6ff7e1d9c3f36a5f050", path: "red_sync" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true }
 ```
 
 ## Tu página
@@ -44,10 +45,10 @@ import { connect } from "./red-sync.js";
 const room = connect("wss://localhost:9443", {
   onWelcome: ({ slot, code }) => {},
   onState: (bytes) => {},      // what `write` wrote
-  onStatus: (status) => {},    // online, reconnecting, lost
-  onRefused: (reason) => {},   // no-room, full, bad-name, busy
+  onStatus: (status) => {},    // online, reconnecting, lost, idle
+  onRefused: (reason) => {},   // no-room, full, bad-name, busy, too-many
 });
-room.create("Ann");            // or room.join("ABCD", "Ann")
+room.create("Ann");            // or room.join("ABCDEF", "Ann")
 room.send(Uint8Array.of(7));   // what `input` receives
 ```
 
@@ -55,7 +56,9 @@ room.send(Uint8Array.of(7));   // what `input` receives
 
 - 8 jugadores por sala. Quien pierde la conexión tiene 10 segundos para volver a su mismo sitio.
 - Solo se conectan páginas del mismo dominio, en cualquier puerto. `origins` permite otras.
-- Cada conexión puede mandar 200 mensajes por segundo de hasta 1 KiB. Una lenta se salta estados en vez de acumularlos. No hay límite por dirección IP.
+- Cada conexión puede mandar 200 mensajes por segundo de hasta 1 KiB, contando los ping. Una lenta se salta estados en vez de acumularlos.
+- Cada dirección IP puede tener 32 conexiones y 8 salas abiertas, y en un minuto puede abrir 32 salas y probar 32 códigos equivocados. `Limits.per_address` cambia todo eso. Detrás de un proxy, pon `Config.proxy`, o todos comparten los límites de una sola dirección.
+- Esto frena a un ordenador, no un ataque desde miles. Para eso, pon delante un servicio como Cloudflare.
 - Un solo hilo mueve todas las salas. Con [red-frog](https://github.com/DenilsonLab/red-frog), 480 jugadores en 60 salas ocuparon el 13 % de un núcleo con TLS.
 - Las salas viven en memoria: terminan con el servidor.
 

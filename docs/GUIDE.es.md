@@ -32,7 +32,7 @@ Workspace {
 }
 ```
 
-`server/package.blood` dice lo que usa el servidor:
+`server/package.blood` dice lo que usa el servidor. `ffi` y `allow_ffi` son para una llamada al sistema, la que le dice a red-sync la dirección de cada jugador:
 
 ```blood
 /// Catch the coin: a small multiplayer game.
@@ -40,8 +40,9 @@ Package {
     name: "coins"
     entry: "coins.main"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    ffi: Ffi {}
     deps: [
-        Dep { name: "red_sync", source: .Git { url: "https://github.com/DenilsonLab/red-sync", rev: "723dbe976b723e1cb0c2d397b9b7ce8b59668d51", path: "red_sync" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "red_sync", source: .Git { url: "https://github.com/DenilsonLab/red-sync", rev: "db17846805b58287a815c6ff7e1d9c3f36a5f050", path: "red_sync" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true }
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
         Dep { name: "tls.awslc", source: .Blood, caps: [.Fs, .Random], allow_ffi: true }
     ]
@@ -227,14 +228,14 @@ blood test server/
 
 ## 4. El servidor
 
-`server/main.blood` lo arranca. Da TLS aunque no haya certificado, porque `serve` lo pide:
+`server/main.blood` lo arranca. Da TLS aunque no haya certificado, porque `serve` lo pide, y `std.os.Libc` para las direcciones:
 
 ```blood
 /// coins PORT [CERT KEY]
 namespace coins
 
 fn main() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError, tls.Error, tls.ServerConfigError, std.Malformed, std.Overflow } {
-    provide { tls.awslc.Sys, tls.awslc.Live } {
+    provide { tls.awslc.Sys, tls.awslc.Live, std.os.Libc } {
         let args = std.os.args()
         let config = red_sync.Config { port: std.num.parse_u16(args[0])? }
         if args.len() == 3 {
@@ -269,7 +270,7 @@ Copia [`js/red-sync.js`](../js/red-sync.js) en `page/`. Después escribe `page/i
 </style>
 <form id="enter">
   <label>Name <input id="name" maxlength="12" required></label>
-  <label>Code <input id="code" maxlength="4" placeholder="empty: new room"></label>
+  <label>Code <input id="code" maxlength="6" placeholder="empty: new room"></label>
   <button>Play</button>
 </form>
 <p id="status" role="status"></p>
@@ -292,6 +293,7 @@ const REFUSED = {
   "full": "That room is full.",
   "bad-name": "Write a name of 1 to 12 characters.",
   "busy": "The server is full. Try again later.",
+  "too-many": "Too many tries, or too many rooms. Wait a minute.",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -377,8 +379,8 @@ En otra terminal:
 python3 -m http.server 8000 -d page
 ```
 
-1. Abre `http://localhost:8000` en un navegador, escribe un nombre y pulsa Play. La página enseña `Room` y cuatro letras.
-2. Ábrela otra vez en otra ventana. Escribe otro nombre y esas cuatro letras.
+1. Abre `http://localhost:8000` en un navegador, escribe un nombre y pulsa Play. La página enseña `Room` y seis letras.
+2. Ábrela otra vez en otra ventana. Escribe otro nombre y esas seis letras.
 3. Muévete con las flechas en cada ventana. Las dos enseñan a los dos jugadores, y quién tiene más monedas.
 
 Usa `localhost` en la dirección, y no `127.0.0.1` ni el archivo directamente: mira [Otros orígenes](#otros-orígenes).
@@ -431,11 +433,18 @@ server {
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
         proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
     }
 }
 ```
 
 Sin la línea de `Host`, el servidor cree que la página es de otro dominio y responde 403. El juego se ejecuta con `./coins 9443`, y solo llega a él este ordenador. `game.js` ya usa `/play` cuando la página es `https://`.
+
+red-sync limita lo que puede ocupar cada dirección, y detrás de nginx todos vienen de `127.0.0.1`. Así que dile que se fíe de lo que dice nginx, en `main.blood` antes de `serve`. Entonces solo nginx puede conectarse:
+
+```blood
+config.proxy = "127.0.0.1"
+```
 
 Sin nginx, dale el certificado al juego y ábrelo a la red, en `main.blood`:
 
@@ -449,7 +458,9 @@ Antes de abrirlo a todo el mundo:
 
 - **Algo tiene que arrancarlo otra vez si se para.** Un error en tus reglas termina el proceso, y escribe `blood trap` con la línea. Basta un servicio de systemd con `Restart=on-failure`.
 - **Reiniciar termina todas las salas.** Actualiza cuando juegue poca gente. El certificado que lee el juego también se lee solo al arrancar; con nginx, el juego no se ocupa de él.
-- **No hay límite por dirección IP.** Una persona puede ocupar muchas de las 256 salas y de las 1000 conexiones. nginx puede limitarlo con `limit_conn`.
+- **Cada dirección tiene límites**: 32 conexiones, 8 salas abiertas y 32 códigos equivocados por minuto. Los amigos de una misma casa o colegio los comparten. Para permitir más, `config.limits.per_address = 128`.
+- **Las conexiones calladas llenan nginx, no el juego.** nginx no cuenta una conexión hasta que pide algo. [red-frog](https://github.com/DenilsonLab/red-frog/tree/main/deploy) tiene un ejemplo para el cortafuegos, y otro para systemd.
+- **Nada de esto para un ataque desde miles de ordenadores.** Para eso, pon delante un servicio como Cloudflare.
 - **Cada conexión usa un descriptor de archivo.** Para subir `connections`, sube también `ulimit -n`.
 
 Lo demás que se puede cambiar está en `Config` y `Limits`, al principio de [`server.blood`](../red_sync/server.blood) y [`hub.blood`](../red_sync/hub.blood). Si tu juego lo va a escribir un agente de IA, dale [la skill](../skills/red-sync/SKILL.es.md).
