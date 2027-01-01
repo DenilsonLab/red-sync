@@ -1,1 +1,36 @@
 namespace echo
+
+/// What each seat sent last, and whether somebody is in it.
+struct Echo { last: [u8; 8], here: [bool; 8] }
+
+impl red_sync.Game for Echo {
+    fn fresh(_seed: u64) -> Self { Echo { last: [0; 8], here: [false; 8] } }
+    fn join(mut g: Self, slot: u64, _name: str) {
+        g.here[slot] = true
+        g.last[slot] = 0
+    }
+    fn online(mut _g: Self, _slot: u64, _yes: bool) {}
+    fn leave(mut g: Self, slot: u64) { g.here[slot] = false }
+    fn input(mut g: Self, slot: u64, data: [u8]) { if data.len > 0 { g.last[slot] = data[0] } }
+    fn tick(mut _g: Self) {}
+    fn write(g: Self, _slot: u64, mut out: std.bytes.Bytes) {
+        for i in 0..8u64 {
+            if g.here[i] {
+                out.push_byte(i.to_u8())
+                out.push_byte(g.last[i])
+            }
+        }
+    }
+}
+
+fn main() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError, tls.Error, tls.ServerConfigError, std.Malformed, std.Overflow } {
+    provide { tls.awslc.Sys, tls.awslc.Live } {
+        let args = std.os.args()
+        let config = red_sync.Config { port: std.num.parse_u16(args[0])? }
+        if args.len() == 3 {
+            config.cert = std.sys.Fs.read(args[1])?
+            config.key = std.sys.Fs.read(args[2])?
+        }
+        red_sync.serve<Echo>(move config)?
+    }
+}
