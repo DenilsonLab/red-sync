@@ -33,54 +33,54 @@ priv fn said(h: Hub<Diary>, w: Welcome) -> str {
 test "a room has a code of four letters, and others join with it" {
     provide { std.sys.Random.Live } {
         let h = hub()
-        let .Some(a) = create(mut h, 1, "Ana") else { assert false; return }
+        let .Some(a) = create(mut h, 1, "Ann") else { assert false; return }
         for c in a.code { assert c >= 'A' && c <= 'Z' }
-        let b = h.join(2, a.code, std.bytes.of_str("Beto"))?
+        let b = h.join(2, a.code, std.bytes.of_str("Ben"))?
         assert a.place.slot == 0 && b.place.slot == 1
         assert a.token != b.token
         // Lowercase is the same code.
         let low = a.code
         for i in 0..4u64 { low[i] += 32 }
-        assert h.join(3, low, std.bytes.of_str("Caro"))?.place.slot == 2
+        assert h.join(3, low, std.bytes.of_str("Cleo"))?.place.slot == 2
         h.input(b.place, [1, 2, 3])
-        assert said(h, b) == "1 +0Ana +1Beto +2Caro 1:3 "
+        assert said(h, b) == "1 +0Ann +1Ben +2Cleo 1:3 "
     }
 }
 
 test "what can't join is told why" {
     provide { std.sys.Random.Live } {
         let h = hub()
-        let .Some(a) = create(mut h, 1, "Ana") else { assert false; return }
-        assert refusal(mut h, "????", "Beto") == .Some(.NoRoom)
-        assert refusal(mut h, "AB", "Beto") == .Some(.NoRoom)
+        let .Some(a) = create(mut h, 1, "Ann") else { assert false; return }
+        assert refusal(mut h, "????", "Ben") == .Some(.NoRoom)
+        assert refusal(mut h, "AB", "Ben") == .Some(.NoRoom)
         assert refusal(mut h, a.code, "") == .Some(.BadName)
         assert refusal(mut h, a.code, "  \n ") == .Some(.BadName)
         assert refusal(mut h, a.code, "abcdefghijklm") == .Some(.BadName)
         assert (try h.join(9, a.code, [0xff, 0xfe])).err() == .Some(.BadName)
-        for n in 2..=8u64 { let _ = h.join(n, a.code, std.bytes.of_str("Otra"))? }
-        assert refusal(mut h, a.code, "Nueve") == .Some(.Full)
-        let _ = create(mut h, 20, "Dos")
-        let _ = create(mut h, 21, "Tres")
-        assert create(mut h, 22, "Cuatro") is .None
+        for n in 2..=8u64 { let _ = h.join(n, a.code, std.bytes.of_str("Another"))? }
+        assert refusal(mut h, a.code, "Nine") == .Some(.Full)
+        let _ = create(mut h, 20, "Two")
+        let _ = create(mut h, 21, "Three")
+        assert create(mut h, 22, "Four") is .None
     }
 }
 
 test "names lose what can't be seen" {
-    assert (clean_name(std.bytes.of_str("  Ana\u{0007} Ñ  ")) ?? "") == "Ana Ñ"
-    assert (clean_name(std.bytes.of_str("doce letras!")) ?? "") == "doce letras!"
+    assert (clean_name(std.bytes.of_str("  Ann\u{0007} É  ")) ?? "") == "Ann É"
+    assert (clean_name(std.bytes.of_str("twelve chars")) ?? "") == "twelve chars"
 }
 
 test "a cut connection can come back within ten seconds" {
     provide { std.sys.Random.Live } {
         let h = hub()
-        let .Some(a) = create(mut h, 1, "Ana") else { assert false; return }
-        let b = h.join(2, a.code, std.bytes.of_str("Beto"))?
+        let .Some(a) = create(mut h, 1, "Ann") else { assert false; return }
+        let b = h.join(2, a.code, std.bytes.of_str("Ben"))?
         h.lost(b.place, 2, 1_000)
         h.tick(10_999)
         let (back, old) = h.resume(3, a.code, b.token)?
         assert back.place.slot == 1 && old is .None
         h.tick(30_000)
-        assert said(h, a) == "0 +0Ana +1Beto off1 on1 "
+        assert said(h, a) == "0 +0Ann +1Ben off1 on1 "
         // Too late.
         h.lost(back.place, 3, 30_000)
         h.tick(40_000)
@@ -92,7 +92,7 @@ test "a cut connection can come back within ten seconds" {
 test "only the right token comes back, even if the old connection looks alive" {
     provide { std.sys.Random.Live } {
         let h = hub()
-        let .Some(a) = create(mut h, 1, "Ana") else { assert false; return }
+        let .Some(a) = create(mut h, 1, "Ann") else { assert false; return }
         let wrong = a.token
         wrong[15] ^= 1
         assert (try h.resume(7, a.code, wrong)).is_err()
@@ -110,20 +110,20 @@ test "only the right token comes back, even if the old connection looks alive" {
 test "a room without players disappears, and old places do nothing" {
     provide { std.sys.Random.Live } {
         let h = hub()
-        let .Some(a) = create(mut h, 1, "Ana") else { assert false; return }
-        let .Some(b) = create(mut h, 2, "Beto") else { assert false; return }
+        let .Some(a) = create(mut h, 1, "Ann") else { assert false; return }
+        let .Some(b) = create(mut h, 2, "Ben") else { assert false; return }
         assert a.code != b.code
         h.leave(a.place)
         h.tick(0)
         assert h.rooms_open() == 1
-        assert refusal(mut h, a.code, "Caro") == .Some(.NoRoom)
+        assert refusal(mut h, a.code, "Cleo") == .Some(.NoRoom)
         // Another room takes the same position in memory. The old place can't touch it.
-        let .Some(c) = create(mut h, 3, "Caro") else { assert false; return }
+        let .Some(c) = create(mut h, 3, "Cleo") else { assert false; return }
         h.input(a.place, [1])
         h.leave(a.place)
         h.lost(a.place, 1, 0)
-        assert said(h, c) == "0 +0Caro "
+        assert said(h, c) == "0 +0Cleo "
         assert said(h, a) == ""
-        assert said(h, b) == "0 +0Beto "
+        assert said(h, b) == "0 +0Ben "
     }
 }

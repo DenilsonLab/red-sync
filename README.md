@@ -1,7 +1,5 @@
 # red-sync
 
-**English** · [Español](README.es.md)
-
 Rooms and real-time state for multiplayer games, written in [Blood](https://blood-lang.org). You write the rules of your game. red-sync does the rest: rooms with a code, players, WebSocket with or without TLS, and coming back after a cut.
 
 The server decides everything. Players only send what they press, and the server sends each of them what they see.
@@ -44,7 +42,7 @@ const room = connect("wss://localhost:9443", {
   onStatus: (status) => {},    // online, reconnecting, lost, taken
   onRefused: (reason) => {},   // no-room, full, bad-name, expired, busy
 });
-room.create("Ana");            // or room.join("ABCD", "Ana")
+room.create("Ann");            // or room.join("ABCD", "Ann")
 room.send(Uint8Array.of(7));   // what `input` receives
 ```
 

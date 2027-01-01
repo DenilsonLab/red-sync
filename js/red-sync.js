@@ -1,7 +1,7 @@
 // The browser side of red-sync. It keeps the connection, and comes back after a cut.
 //
 //   const room = connect("wss://localhost:9443", { onWelcome, onState, onStatus, onRefused });
-//   room.create("Ana");            // or room.join("ABCD", "Ana")
+//   room.create("Ann");            // or room.join("ABCD", "Ann")
 //   room.send(new Uint8Array([1]))  // what the game's `input` receives
 
 const text = new TextEncoder();

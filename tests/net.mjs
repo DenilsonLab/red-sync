@@ -35,18 +35,18 @@ const frame = (...b) => Buffer.from([0x82, 0x80 | b.length, 0, 0, 0, 0, ...b]);
 
 const checks = {
   async "two players see each other"() {
-    const a = player(); a.room.create("Ana");
+    const a = player(); a.room.create("Ann");
     await until("a room", () => a.seat);
-    const b = player(); b.room.join(a.seat.code.toLowerCase(), "Beto");
+    const b = player(); b.room.join(a.seat.code.toLowerCase(), "Ben");
     await until("a seat", () => b.seat?.slot === 1);
     assert(b.room.send(Uint8Array.of(77)));
     await until("77", () => String(a.state) === "0,0,1,77");
     b.room.leave();
-    await until("Beto leaves", () => String(a.state) === "0,0");
+    await until("Ben leaves", () => String(a.state) === "0,0");
     a.room.leave();
   },
   async "refusals arrive"() {
-    const a = player(); a.room.join("ZZZZ", "Ana");
+    const a = player(); a.room.join("ZZZZ", "Ann");
     await until("no-room", () => a.log.includes("no-room"));
     const b = player(); b.room.create("   ");
     await until("bad-name", () => b.log.includes("bad-name"));
@@ -62,7 +62,7 @@ const checks = {
     t.destroy();
   },
   async "hostile bytes only close their own connection"() {
-    const a = player(); a.room.create("Ana");
+    const a = player(); a.room.create("Ann");
     await until("a room", () => a.seat);
     const big = Buffer.concat([Buffer.from([0x82, 0xfe, 0xff, 0xff, 0, 0, 0, 0]), Buffer.alloc(3000)]);
     const bad = [Buffer.from("\0\x01\x02garbage\r\n\r\n"), Buffer.alloc(40000, 65), Buffer.from("GET / HTTP/1.1\r\nHost: x\r\n\r\n"),
@@ -74,7 +74,7 @@ const checks = {
       await until(`hostile ${i} is closed`, () => s.over);
     }));
     a.room.send(Uint8Array.of(5));
-    await until("Ana still plays", () => String(a.state) === "0,5");
+    await until("Ann still plays", () => String(a.state) === "0,5");
     a.room.leave();
   },
   async "too many messages close the connection"() {
@@ -85,7 +85,7 @@ const checks = {
   async "a cut player comes back to the same seat"() {
     const real = globalThis.WebSocket; let last;
     globalThis.WebSocket = class extends real { constructor(u) { super(u); last = this; } };
-    const a = player(); a.room.create("Ana");
+    const a = player(); a.room.create("Ann");
     await until("a room", () => a.seat);
     a.room.send(Uint8Array.of(42));
     await until("42", () => String(a.state) === "0,42");
@@ -99,7 +99,7 @@ const checks = {
   },
   async "a slow reader doesn't delay the others"() {
     const s = await raw(); s.write(Buffer.concat([Buffer.from(HELLO), frame(1, 65)])); s.pause();
-    const a = player(); a.room.create("Ana"); await until("a room", () => a.seat);
+    const a = player(); a.room.create("Ann"); await until("a room", () => a.seat);
     for (let n = 1; n < 20; n++) { a.room.send(Uint8Array.of(n)); const t = Date.now(); await until("echo", () => a.state[1] === n); assert(Date.now() - t < 200); }
     s.destroy(); a.room.leave();
   },
